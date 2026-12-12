@@ -25,7 +25,7 @@ It runs on your own machine or server and works with any tool that speaks
 </picture>
 
 > **Status: early.** The memory server and the connector framework are here. Connectors for email,
-> meetings and social accounts are not built yet.
+> meetings and social accounts are not built yet. See [what's next](#whats-next).
 
 ## Install
 
@@ -190,6 +190,15 @@ ai-knowledge-graph serve --with-worker
 
 For a hosted Postgres or Neo4j, separate services, file storage and spending limits, see
 [Configuration](docs/configuration.md).
+
+## What's next
+
+- **Email and meeting connectors.** Gmail and Google Meet first, so decisions made there are remembered
+  without anyone saving them by hand.
+- **A work log.** Coding assistants will record what they finished and what is left, so the next session, or
+  a teammate, can pick up from there.
+- **Live data.** Read-only access to your own databases, so an assistant can check today's figures alongside
+  what it remembers.
 
 ## Development
 
