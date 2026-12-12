@@ -1,10 +1,4 @@
-# One image for every role. Choose the role with the command:
-#   docker run IMAGE serve            # MCP server on $PORT (default 8080)
-#   docker run IMAGE worker           # saved events -> graph
-#   docker run IMAGE jobs             # connectors on their schedules
-#   docker run IMAGE jobs --once      # one pass, for an outside scheduler (Railway cron)
-#   docker run IMAGE migrate          # create or update the schema, then exit
-#   docker run IMAGE doctor
+# One image for every role; the command picks the role (see README).
 FROM python:3.12-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./

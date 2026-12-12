@@ -1,12 +1,11 @@
 """Scorecard measures, as configuration.
 
-A measure is one aggregate by day for one group (a client, a product), read through a read-only
-reader. It is declared in a profile (or any YAML) and validated here; the SQL is built by code from
-the parts, so a measure can only count or sum, never select a row's contents:
+A measure is one aggregate by day for one group. Its SQL is built from validated parts, so it can only
+count or sum, never select a row's contents:
 
     - group: northwind-clinic      # the memory group it belongs to
       name: enquiries              # lower_snake_case, unique per group
-      label: enquiries             # how people read it
+      label: enquiries             # default: the name
       kind: count                  # count | money | ratio
       better: up                   # up | down | neutral
       reader: warehouse            # the read-only reader that holds the table
@@ -24,7 +23,7 @@ the parts, so a measure can only count or sum, never select a row's contents:
       kind: ratio
       ratio_of: [ad_spend, enquiries]
 
-Running measures and finding what changed comes with the SQL reader (a later step).
+Nothing runs measures yet; that needs a SQL reader.
 """
 
 from __future__ import annotations
@@ -38,10 +37,15 @@ _TABLE = re.compile(rf"^{_IDENT}(\.{_IDENT})?$")
 _COLUMN = re.compile(rf"^{_IDENT}$")
 _VALUE = re.compile(
     rf"^(count\(\*\)|count\((distinct\s+)?{_IDENT}\)|sum\({_IDENT}\))(\s*[/*]\s*\d+(\.\d+)?(e\d+)?)?$", re.IGNORECASE)
-# A filter: comparisons of a column with a literal, joined by AND/OR.
-_COMPARISON = rf"{_IDENT}\s*(=|<>|!=|<|>|<=|>=)\s*('[^']*'|\d+(\.\d+)?)|{_IDENT}\s+(in)\s*\(('[^']*'(\s*,\s*'[^']*')*)\)|{_IDENT}\s+like\s+'[^']*'|{_IDENT}\s+is\s+(not\s+)?null"
+# Comparisons of a column with a literal, joined by AND/OR.
+_COMPARISON = "|".join([
+    rf"{_IDENT}\s*(=|<>|!=|<|>|<=|>=)\s*('[^']*'|\d+(\.\d+)?)",
+    rf"{_IDENT}\s+(in)\s*\(('[^']*'(\s*,\s*'[^']*')*)\)",
+    rf"{_IDENT}\s+like\s+'[^']*'",
+    rf"{_IDENT}\s+is\s+(not\s+)?null",
+])
 _WHERE = re.compile(rf"^({_COMPARISON})(\s+(and|or)\s+({_COMPARISON}))*$", re.IGNORECASE)
-# Columns a measure may never name: personal details and message contents.
+# A measure may not name a column that holds personal details or message contents.
 PERSONAL = ("name", "phone", "email", "mobile", "address", "message", "body", "text", "transcript", "content",
             "comment", "note", "ip", "password", "token")
 KINDS = ("count", "money", "ratio")
@@ -138,13 +142,12 @@ def parse_measure(raw, where="measure"):
 
 
 def parse_measures(raws):
-    measures = [parse_measure(raw, f"measures[{i}]") for i, raw in enumerate(raws or [])]
-    seen = set()
+    measures = [parse_measure(raw, f"measures[{i}]") for i, raw in enumerate(raws)]
+    by_key = {}
     for m in measures:
-        if (m.group, m.name) in seen:
+        if (m.group, m.name) in by_key:
             raise MeasureError(f"{m.group}/{m.name} is declared twice")
-        seen.add((m.group, m.name))
-    by_key = {(m.group, m.name): m for m in measures}
+        by_key[(m.group, m.name)] = m
     for m in measures:
         for part in m.ratio_of:
             if (m.group, part) not in by_key:

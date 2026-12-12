@@ -1,7 +1,6 @@
 import os
 import sys
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -67,10 +66,10 @@ class FakeStore:
     def save_object(self, connector, path, **fields):
         self.objects[path] = {"connector": connector, **fields}
 
-    def add_usage(self, source, input_tokens, output_tokens, usd, day=None, calls=1):
+    def add_usage(self, source, input_tokens, output_tokens, usd):
         self.usage.append((source, input_tokens, output_tokens, usd))
 
-    def spent(self, day=None, source=None, exclude=None):
+    def spent(self, source=None, exclude=None):
         return sum(u[3] for u in self.usage if (source is None or u[0] == source) and (exclude is None or u[0] != exclude))
 
     @contextmanager
@@ -83,6 +82,3 @@ class FakeStore:
             yield True
         finally:
             self.locked.discard(name)
-
-
-NOW = datetime(2026, 3, 2, 12, 0, tzinfo=timezone.utc)

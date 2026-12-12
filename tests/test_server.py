@@ -1,5 +1,3 @@
-"""The serve role's front door: tokens, health and the tools, with a fake store and graph."""
-
 import asyncio
 from datetime import datetime, timezone
 

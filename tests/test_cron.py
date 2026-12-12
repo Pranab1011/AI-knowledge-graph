@@ -30,12 +30,6 @@ def test_day_of_month_or_day_of_week_when_both_given():
     assert not cron.matches(at("2026-03-03 09:00"))
 
 
-def test_next_after():
-    assert Cron("0 3,13 * * *").next_after(at("2026-03-02 03:00")) == at("2026-03-02 13:00")
-    assert Cron("30 2 1 * *").next_after(at("2026-03-02 00:00")) == at("2026-04-01 02:30")
-    assert Cron("0 0 29 2 *").next_after(at("2026-03-01 00:00")) == at("2028-02-29 00:00")
-
-
 @pytest.mark.parametrize("text", ["* * * *", "60 * * * *", "*/0 * * * *", "a * * * *", "5-1 * * * *"])
 def test_bad_expressions(text):
     with pytest.raises(CronError):

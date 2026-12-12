@@ -1,24 +1,25 @@
-"""Every read and write to the engine's schema. Nothing else in the engine writes SQL against it.
+"""Every read and write to the engine's schema. Nothing here deletes.
 
-Nothing here deletes. The episodes table is both the record of what was said and the queue the graph
-worker reads, in the order things happened.
+In the SQL below, ``§`` stands for the schema.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import secrets
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 
-from .db import connect as db_connect
+from psycopg.types.json import Jsonb
+
+from ..settings import GROUP_KEY, SQL_NAME
+from .db import connect
 from .redact import mask_amounts
 
 MAX_ATTEMPTS = 3
 RECLAIM_AFTER = "15 minutes"  # an event 'processing' longer than this was abandoned by a stopped worker
-_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+GRAPH_SOURCE = "graph"         # the worker's name in model_usage; connectors use their own
 
 
 def token_hash(token):
@@ -30,52 +31,35 @@ def new_token():
 
 
 def _jsonb(value):
-    from psycopg.types.json import Jsonb
-
     return Jsonb(json.loads(json.dumps(value, default=str)))
 
 
 class Store:
-    def __init__(self, url=None, schema=None, connect=None, default_group=None, mask_amounts=False):
-        """`url` and `schema` default to the settings'. `connect` replaces the connection (tests)."""
-        if url is None or schema is None or default_group is None:
-            from ..settings import get_settings
-
-            settings = get_settings()
-            url = url or settings.database_url
-            schema = schema or settings.db_schema
-            default_group = default_group or settings.default_group
-        if not re.match(r"^[a-z_][a-z0-9_]{0,62}$", schema):
+    def __init__(self, url, schema, default_group, mask_amounts=False):
+        if not SQL_NAME.match(schema):
             raise ValueError(f"bad schema name {schema!r}")
-        self._url, self.schema, self._connect = url, schema, connect
+        self._url = url
+        self.schema = schema
         self.default_group = default_group
         self.mask_amounts = mask_amounts
 
-    def connect(self):
-        if self._connect:
-            return self._connect()
-        return db_connect(self._url)
-
-    def t(self, table):
-        return f"{self.schema}.{table}"
+    @classmethod
+    def from_settings(cls, settings, mask_amounts=False):
+        return cls(settings.database_url, settings.db_schema, settings.default_group, mask_amounts)
 
     def _rows(self, sql, params=()):
-        with self.connect() as conn:
+        with connect(self._url) as conn:
             return conn.execute(sql.replace("§", self.schema + "."), params).fetchall()
 
     def _one(self, sql, params=()):
         rows = self._rows(sql, params)
         return rows[0] if rows else None
 
-    def ping(self):
-        return self._one("SELECT 1 AS ok")["ok"] == 1
-
     @contextmanager
     def lock(self, name):
-        """Yields True while this process holds a named lock across the whole database, False if another
-        does. Held on its own connection for the duration (use a session-mode connection, not a
-        transaction-mode pooler, for DATABASE_URL)."""
-        conn = self.connect()
+        """Yields whether this process got the named lock. It is tied to a session, so DATABASE_URL must
+        not go through a transaction-mode pooler."""
+        conn = connect(self._url)
         conn.autocommit = True
         key = f"{self.schema}:{name}"
         try:
@@ -88,15 +72,13 @@ class Store:
         finally:
             conn.close()
 
-    # ---- people ---------------------------------------------------------------------------------
-
     def person_for_token(self, token):
         if not token:
             return None
         return self._one("SELECT id, name FROM §people WHERE token_hash = %s AND active", (token_hash(token),))
 
     def add_person(self, person_id, name):
-        """Returns the new token. Only its hash is stored, so this is the one time it can be shown."""
+        """Returns the new token. Only its hash is stored."""
         token = new_token()
         self._rows("INSERT INTO §people (id, name, token_hash) VALUES (%s, %s, %s) RETURNING id",
                    (person_id, name, token_hash(token)))
@@ -116,8 +98,6 @@ class Store:
 
     def people(self):
         return self._rows("SELECT id, name, active, created_at FROM §people ORDER BY id")
-
-    # ---- groups ---------------------------------------------------------------------------------
 
     def groups(self):
         return self._rows("SELECT * FROM §groups WHERE active ORDER BY key")
@@ -139,8 +119,8 @@ class Store:
         return rows[0] if len(rows) == 1 else None
 
     def add_group(self, key, name, aliases=(), pointers=None, by="admin"):
-        """Registers a group if it is new. An existing row is left alone, so edits are never overwritten."""
-        if not _KEY.match(key):
+        """Returns False, changing nothing, if the group is already registered."""
+        if not GROUP_KEY.match(key):
             raise ValueError("a group key is lower-case letters, digits, '-' or '_'")
         row = self._one(
             """INSERT INTO §groups (key, name, aliases, pointers, updated_by)
@@ -154,11 +134,9 @@ class Store:
                             WHERE key = %s RETURNING key""", (_jsonb(pointers), by, key)):
             raise KeyError(key)
 
-    # ---- episodes -------------------------------------------------------------------------------
-
     def queue_episode(self, *, kind, author, name, body, source_description, group_id=None, trust="medium",
                       reference_time=None, dedupe_key=None, source=None):
-        """Adds an event for the graph worker. Returns its id, or None if the same event was already saved."""
+        """Returns the new event's id, or None if its dedupe_key was already saved."""
         if self.mask_amounts:
             name, body = mask_amounts(name), mask_amounts(body)
         row = self._one(
@@ -172,8 +150,7 @@ class Store:
         return row["id"] if row else None
 
     def claim_episode(self):
-        """The oldest waiting event, marked as being processed. Events go into the graph in the order they
-        happened. An event left 'processing' by a worker that stopped mid-way is taken again after RECLAIM_AFTER."""
+        """The oldest waiting or abandoned event, now marked 'processing', or None."""
         row = self._one(
             f"""UPDATE §episodes SET status = 'processing', attempts = attempts + 1, claimed_at = now()
                WHERE id = (SELECT id FROM §episodes
@@ -208,7 +185,6 @@ class Store:
                       WHERE id = %s AND status = 'processing' RETURNING id""", (episode_id,))
 
     def release_interrupted(self):
-        """Events left half-processed by a restart go back in the queue."""
         return len(self._rows("UPDATE §episodes SET status = 'pending' WHERE status = 'processing' RETURNING id"))
 
     def retry_failed(self):
@@ -242,7 +218,6 @@ class Store:
                 self._rows("SELECT status, count(*)::int AS n FROM §episodes GROUP BY status")}
 
     def usage(self, since):
-        """Graph extraction since `since`: events and tokens."""
         return self._one(
             """SELECT count(*)::int AS events, coalesce(sum(input_tokens), 0)::bigint AS input_tokens,
                       coalesce(sum(output_tokens), 0)::bigint AS output_tokens
@@ -250,16 +225,12 @@ class Store:
             (since,),
         )
 
-    # ---- corrections ----------------------------------------------------------------------------
-
     def add_correction(self, person, action, note, fact_uuid=None, new_fact=None, episode_id=None):
         return self._one(
             """INSERT INTO §corrections (person, fact_uuid, action, note, new_fact, episode_id)
                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
             (person, fact_uuid, action, note, new_fact, episode_id),
         )["id"]
-
-    # ---- connectors -----------------------------------------------------------------------------
 
     def connector_state(self, connector, account=""):
         return self._one("SELECT * FROM §connector_state WHERE connector = %s AND account = %s", (connector, account))
@@ -300,9 +271,6 @@ class Store:
             (error[:2000] if error else None, status in ("ok", "partial"), connector, account),
         )
 
-    def last_runs(self, limit=20):
-        return self._rows("SELECT * FROM §connector_runs ORDER BY started_at DESC LIMIT %s", (limit,))
-
     def object_sha(self, path):
         row = self._one("SELECT sha256 FROM §objects WHERE path = %s", (path,))
         return row["sha256"] if row else None
@@ -319,26 +287,24 @@ class Store:
             (connector, path, external_id, content_type, size, sha256, occurred_at, _jsonb(attributes or {})),
         )
 
-    # ---- spending and heartbeats ----------------------------------------------------------------
-
-    def add_usage(self, source, input_tokens, output_tokens, usd, day=None, calls=1):
+    def add_usage(self, source, input_tokens, output_tokens, usd):
         self._rows(
             """INSERT INTO §model_usage (day, source, calls, input_tokens, output_tokens, usd)
-               VALUES (%s, %s, %s, %s, %s, %s)
+               VALUES (%s, %s, 1, %s, %s, %s)
                ON CONFLICT (day, source) DO UPDATE SET calls = §model_usage.calls + EXCLUDED.calls,
                    input_tokens = §model_usage.input_tokens + EXCLUDED.input_tokens,
                    output_tokens = §model_usage.output_tokens + EXCLUDED.output_tokens,
                    usd = §model_usage.usd + EXCLUDED.usd
                RETURNING day""",
-            (day or datetime.now(timezone.utc).date(), source, calls, input_tokens or 0, output_tokens or 0, usd),
+            (datetime.now(timezone.utc).date(), source, input_tokens, output_tokens, usd),
         )
 
-    def spent(self, day=None, source=None, exclude=None):
-        """USD spent on `day` (UTC), by one source, or all sources except `exclude`."""
+    def spent(self, source=None, exclude=None):
+        """USD spent today (UTC) by one source, or by all sources except `exclude`."""
         row = self._one(
             """SELECT coalesce(sum(usd), 0)::float AS usd FROM §model_usage
                WHERE day = %s AND (%s::text IS NULL OR source = %s) AND (%s::text IS NULL OR source <> %s)""",
-            (day or datetime.now(timezone.utc).date(), source, source, exclude, exclude),
+            (datetime.now(timezone.utc).date(), source, source, exclude, exclude),
         )
         return row["usd"]
 

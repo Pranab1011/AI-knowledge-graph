@@ -1,13 +1,11 @@
-"""Five-field cron expressions (minute hour day-of-month month day-of-week), in UTC.
+"""Five-field cron expressions, in UTC.
 
-Supports ``*``, numbers, ranges ``a-b``, lists ``a,b``, steps ``*/n`` and ``a-b/n``, month and day
-names (``jan``, ``mon``), and the shorthands ``@hourly``, ``@daily``, ``@weekly``, ``@monthly``.
-As in classic cron, when both day-of-month and day-of-week are restricted, a day matching either counts.
+Takes ``*``, numbers, names (``jan``, ``mon``), ranges, lists, steps and ``@daily``-style shorthands.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 _SHORTHAND = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *",
               "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *"}
@@ -60,7 +58,7 @@ class Cron:
         parts = text.split()
         if len(parts) != 5:
             raise CronError(f"{expression!r}: a cron expression has 5 fields")
-        fields = [_field(p, low, high, names) for p, (low, high, names) in zip(parts, _RANGES, strict=False)]
+        fields = [_field(p, low, high, names) for p, (low, high, names) in zip(parts, _RANGES, strict=True)]
         self.minutes, self.hours, self.days, self.months, weekdays = fields
         self.weekdays = {d % 7 for d in weekdays}
         self._any_day, self._any_weekday = parts[2] == "*", parts[4] == "*"
@@ -70,31 +68,10 @@ class Cron:
             return False
         return self._day_matches(when)
 
-    def next_after(self, when: datetime, limit_days=366 * 5):
-        """The first matching minute strictly after `when`."""
-        moment = when.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        end = moment + timedelta(days=limit_days)
-        while moment < end:
-            if moment.month not in self.months:
-                moment = (moment.replace(day=1, hour=0, minute=0) + timedelta(days=32)).replace(day=1)
-                continue
-            if not self._day_matches(moment):
-                moment = moment.replace(hour=0, minute=0) + timedelta(days=1)
-                continue
-            if moment.hour not in self.hours:
-                moment = moment.replace(minute=0) + timedelta(hours=1)
-                continue
-            if self.matches(moment):
-                return moment
-            moment += timedelta(minutes=1)
-        raise CronError(f"{self.expression!r} never matches")
-
     def _day_matches(self, when):
         day_ok = when.day in self.days
         weekday_ok = (when.isoweekday() % 7) in self.weekdays
         if self._any_day or self._any_weekday:
             return day_ok and weekday_ok
+        # Classic cron: with both restricted, a day matching either counts.
         return day_ok or weekday_ok
-
-    def __repr__(self):
-        return f"Cron({self.expression!r})"

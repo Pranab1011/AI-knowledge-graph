@@ -1,17 +1,6 @@
-"""Which connectors are on, and their options.
+"""Which connectors are on, and their options. connectors.example.yaml shows the file.
 
-``connectors.yaml`` (``CONNECTORS_FILE``) holds each connector's options; ``enabled: true`` turns it on:
-
-    connectors:
-      dummy:
-        enabled: true
-        schedule: "*/30 * * * *"    # cron, UTC; default: the connector's own
-        daily_usd: 0.50             # model spend cap for this connector per day
-        settings:                   # non-secret settings only; secrets come from the environment
-          DUMMY_ITEMS: 3
-
-``CONNECTORS=a,b`` in the environment, when set, decides exactly which are on (``CONNECTORS=`` turns
-them all off), and the file still supplies their options. Nothing is on by default.
+``CONNECTORS=a,b``, when set, decides exactly which are on, and the file still supplies their options.
 """
 
 from __future__ import annotations
@@ -20,8 +9,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-
-from .base import Setting
 
 
 class ConfigError(ValueError):
@@ -51,9 +38,8 @@ def read_file(path):
 
 def load_options(settings):
     """{name: ConnectorOptions} for every connector named in the file or in CONNECTORS."""
-    raw = read_file(settings.connectors_file)
     options = {}
-    for name, spec in raw.items():
+    for name, spec in read_file(settings.connectors_file).items():
         spec = spec or {}
         if not isinstance(spec, dict):
             raise ConfigError(f"connectors.{name}: expected a mapping")
@@ -75,10 +61,6 @@ def load_options(settings):
     return options
 
 
-def enabled_names(settings):
-    return sorted(name for name, option in load_options(settings).items() if option.enabled)
-
-
 @dataclass
 class Resolved:
     values: dict
@@ -87,12 +69,11 @@ class Resolved:
 
 
 def resolve_settings(declared, option, settings):
-    """A connector's setting values: the environment first, then (non-secret only) connectors.yaml, then defaults."""
+    """Each value comes from the environment, then connectors.yaml (unless it is secret), then its default."""
     values, missing, misplaced = {}, [], []
     for setting in declared:
-        setting = setting if isinstance(setting, Setting) else Setting(str(setting))
         value = settings.get(setting.name)
-        in_file = option.settings.get(setting.name) if option else None
+        in_file = option.settings.get(setting.name)
         if value is None and in_file is not None:
             if setting.secret:
                 misplaced.append(setting.name)

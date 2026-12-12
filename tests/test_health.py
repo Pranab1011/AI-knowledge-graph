@@ -2,7 +2,7 @@ import asyncio
 
 from conftest import FakeStore, make_settings
 
-from context_engine.core import health
+from context_engine.core import health, worker
 from context_engine.core.health import Heart, check
 from context_engine.core.worker import Worker
 
@@ -75,11 +75,11 @@ class FakeMemory:
 def test_worker_ingests_in_order_records_cost_and_survives_a_bad_event(tmp_path):
     store = QueueStore([{"id": 1, "body": "ok"}, {"id": 2, "body": "bad"}, {"id": 3, "body": "ok"}])
     settings = make_settings(CONTEXT_PRICE_INPUT="1")
-    worker = Worker(store, FakeMemory(), settings, Heart("worker", tmp_path))
+    ingester = Worker(store, FakeMemory(), settings, Heart("worker", tmp_path))
 
     async def go():
         for _ in range(4):
-            await worker.process_one()
+            await ingester.process_one()
 
     asyncio.run(go())
     assert store.finished == [1, 3] and store.failed[0][0] == 2 and "cannot parse" in store.failed[0][1]
@@ -89,6 +89,28 @@ def test_worker_ingests_in_order_records_cost_and_survives_a_bad_event(tmp_path)
 def test_worker_waits_when_the_graph_budget_is_spent():
     store = QueueStore([{"id": 1, "body": "ok"}])
     store.add_usage("graph", 0, 0, 3.0)
-    worker = Worker(store, FakeMemory(), make_settings(CONTEXT_WORKER_DAILY_USD="2"))
-    assert worker.over_budget()
+    assert Worker(store, FakeMemory(), make_settings(CONTEXT_WORKER_DAILY_USD="2")).over_budget()
     assert not Worker(store, FakeMemory(), make_settings()).over_budget()
+
+
+def test_worker_keeps_beating_while_the_budget_is_spent(monkeypatch):
+    monkeypatch.setattr(worker, "FILE_BEAT_SECONDS", 0.01)
+    store = QueueStore([{"id": 1, "body": "ok"}])
+    store.add_usage("graph", 0, 0, 3.0)
+
+    async def go():
+        stop = asyncio.Event()
+
+        class CountingHeart:
+            beats = 0
+
+            def beat(self):
+                self.beats += 1
+                if self.beats == 5:
+                    stop.set()
+
+        paused = Worker(store, FakeMemory(), make_settings(CONTEXT_WORKER_DAILY_USD="2"), CountingHeart())
+        await asyncio.wait_for(paused.run(stop), timeout=2)
+
+    asyncio.run(go())
+    assert store.finished == []

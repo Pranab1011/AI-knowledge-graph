@@ -1,13 +1,12 @@
-"""Health per role.
+"""Heartbeats.
 
-Each long-running role (serve, worker, jobs) touches a heartbeat file in ``CONTEXT_HEALTH_DIR`` while
-its loop is alive, and records a heartbeat row in the database now and then (for doctor). A container's
-health check runs ``context-engine health``: every role that started in this container must have beaten
-recently. ``serve`` also answers ``GET /health`` over HTTP.
+Each long-running role touches a file while its loop is alive, for the container's health check, and
+now and then a database row, for doctor.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import socket
@@ -15,24 +14,23 @@ import time
 from pathlib import Path
 
 log = logging.getLogger("context_engine.health")
-BEAT_SECONDS = 15          # a role's loop beats at least this often
-STALE_SECONDS = 120        # a beat older than this means the role is stuck or dead
-DB_BEAT_SECONDS = 60       # how often a role records its beat in the database
+FILE_BEAT_SECONDS = 5
+DB_BEAT_SECONDS = 60
+STALE_SECONDS = 120        # older than this, the role is stuck or dead
 INSTANCE = os.environ.get("RAILWAY_REPLICA_ID") or os.environ.get("HOSTNAME") or socket.gethostname()
 
 
 class Heart:
-    """Beats for one role. Cheap to call often: files are touched at most every BEAT_SECONDS / 3 and the
-    database written at most every DB_BEAT_SECONDS."""
+    """One role's heartbeat. Writes are throttled, so a loop can call beat() on every pass."""
 
-    def __init__(self, role, folder="/tmp/context-engine", store=None, clock=time.time):
+    def __init__(self, role, folder, store=None, clock=time.time):
         self.role, self.store, self.clock = role, store, clock
         self.path = Path(folder) / f"{role}.beat"
         self._file_at = self._db_at = 0.0
 
     def beat(self, detail=None):
         now = self.clock()
-        if now - self._file_at >= BEAT_SECONDS / 3:
+        if now - self._file_at >= FILE_BEAT_SECONDS:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.write_text(str(now), encoding="utf-8")
@@ -47,24 +45,18 @@ class Heart:
                 log.warning("could not record the %s heartbeat: %s", self.role, type(error).__name__)
 
     def stop(self):
-        try:
+        with contextlib.suppress(OSError):
             self.path.unlink()
-        except OSError:
-            pass
 
 
-def check(folder="/tmp/context-engine", roles=None, clock=time.time, stale=STALE_SECONDS):
-    """(ok, {role: age in seconds or None}). With no roles named, every role with a beat file is checked;
-    no beat file at all is unhealthy (nothing has started)."""
+def check(folder, roles=None, clock=time.time):
+    """(ok, {role: seconds since its last beat, or None}), for the named roles or every one that started here."""
     folder = Path(folder)
-    found = {p.stem: p for p in folder.glob("*.beat")} if folder.is_dir() else {}
-    roles = roles or sorted(found)
     ages = {}
-    for role in roles:
-        path = found.get(role) or folder / f"{role}.beat"
+    for role in roles or sorted(path.stem for path in folder.glob("*.beat")):
         try:
-            ages[role] = clock() - float(path.read_text(encoding="utf-8").strip())
+            ages[role] = clock() - float((folder / f"{role}.beat").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             ages[role] = None
-    ok = bool(ages) and all(age is not None and age < stale for age in ages.values())
+    ok = bool(ages) and all(age is not None and age < STALE_SECONDS for age in ages.values())
     return ok, ages

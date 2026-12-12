@@ -3,6 +3,7 @@ import json
 from conftest import make_settings
 
 from context_engine.connectors import registry
+from context_engine.connectors.base import Connector, Setting
 from context_engine.doctor import Doctor
 
 
@@ -22,8 +23,6 @@ def test_nothing_configured_says_what_is_missing_and_never_imports_disabled(monk
 
 
 def test_enabled_connector_with_missing_or_misplaced_settings(tmp_path):
-    from context_engine.connectors.base import Connector, Setting
-
     class NeedsKey(Connector):
         name = "needs_key"
         settings = (Setting("NEEDS_KEY_TOKEN"),)
@@ -58,3 +57,12 @@ def test_online_checks_report_unreachable_parts(tmp_path):
     assert reach["database"].status == "fail"
     assert reach["storage"].status == "ok"
     assert by_name(doctor, "connectors")["dummy"].detail.startswith("enabled, makes 3 notes per run")
+
+
+def test_an_error_without_a_message_is_still_reported(monkeypatch):
+    def times_out(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr("context_engine.doctor.pending", times_out)
+    doctor = Doctor(make_settings(DATABASE_URL="postgresql://db.example.com/mem", STORAGE_BACKEND="none")).run()
+    assert by_name(doctor, "reach")["database"].detail == "TimeoutError"

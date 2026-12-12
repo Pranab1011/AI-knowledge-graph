@@ -1,10 +1,6 @@
-"""A connector that reads nothing from outside: each run makes a few numbered notes.
+"""A connector with no outside source: each run makes a few numbered notes, to show the plumbing working.
 
-It proves the plumbing (on and off by configuration, cursors, raw files, events, doctor) without any
-account or key. Its notes go into memory like any other event, so the graph worker will spend a little
-on them; switch it off once you have seen it work.
-
-    CONNECTORS=dummy context-engine jobs --once
+The graph worker spends a little on them like on any event, so switch it off afterwards.
 """
 
 from __future__ import annotations

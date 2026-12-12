@@ -1,11 +1,6 @@
 """Takes secrets, and optionally money amounts, out of text before it reaches the model or memory.
 
-Every event is cleaned here on its way into the records, whatever its source was told to leave out:
-asking a model or a person not to paste a key is not enough, so it is done in code.
-
-- ``redact`` masks keys, tokens, passwords in URLs and assignments, private keys and long opaque strings.
-- ``mask_amounts`` masks money amounts and percentages, for memories that should say *that* a figure
-  exists and where it lives, not the figure itself. A profile turns it on or off (``mask_amounts``).
+Asking a model or a person not to paste a key is not enough, so it is done in code.
 """
 
 import re
@@ -25,7 +20,7 @@ _PATTERNS = [
     re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),  # JWTs
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}"),
 ]
-# user:password@ in any URL keeps the user and host, loses the password.
+# user:password@ in a URL
 _URL_PASSWORD = re.compile(r"([a-z][a-z0-9+.\-]*://[^:/@\s]+:)([^@\s]+)(@)", re.IGNORECASE)
 # NAME_TOKEN=value, "apiKey": "value", password: value
 _ASSIGNMENT = re.compile(
@@ -50,25 +45,9 @@ _AMOUNT_PATTERNS = [
 ]
 
 
-def env_values(text, minimum=8):
-    """Values from a .env-style file, to be masked wherever they appear."""
-    values = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            value = line.split("=", 1)[1].strip().strip('"').strip("'")
-            if len(value) >= minimum:
-                values.add(value)
-    return values
-
-
-def redact(text, known=()):
-    """Masks secrets. `known` are exact values (for example this process's own secrets) to mask too."""
+def redact(text):
     if not text:
         return text
-    for value in sorted(known, key=len, reverse=True):
-        if value:
-            text = text.replace(value, MASK)
     text = _URL_PASSWORD.sub(lambda m: m.group(1) + MASK + m.group(3), text)
     for pattern in _PATTERNS:
         text = pattern.sub(MASK, text)
@@ -77,23 +56,9 @@ def redact(text, known=()):
 
 
 def mask_amounts(text):
-    """Masks money amounts and percentages. Dates and plain counts are left alone."""
+    """Masks money amounts and percentages, but not dates or plain counts."""
     if not text:
         return text
     for pattern in _AMOUNT_PATTERNS:
         text = pattern.sub(AMOUNT_MASK, text)
     return text
-
-
-def clean(value, amounts=False, known=()):
-    """Redacts every string inside a JSON-like value, and masks amounts too when asked."""
-    if isinstance(value, str):
-        value = redact(value, known)
-        return mask_amounts(value) if amounts else value
-    if isinstance(value, list):
-        return [clean(item, amounts, known) for item in value]
-    if isinstance(value, tuple):
-        return tuple(clean(item, amounts, known) for item in value)
-    if isinstance(value, dict):
-        return {key: clean(item, amounts, known) for key, item in value.items()}
-    return value

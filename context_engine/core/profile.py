@@ -1,19 +1,7 @@
 """Profiles: what a memory may contain and how its facts age.
 
-A profile gives Graphiti its entity types, relation types and the written instructions the model
-follows when it turns an event into facts, and gives the engine its ageing rules, whether money
-amounts are masked, the MCP server's instructions and, optionally, scorecard measures.
-
-``CONTEXT_PROFILE`` chooses one:
-
-- ``default`` (or the name of any YAML file in ``context_engine/profiles/``, such as ``examples/agency``);
-- a path to a YAML file of your own;
-- ``package.module:attribute``, a ``Profile`` (or a dict in the YAML shape) from your own code, so a
-  private deployment can keep its profile out of this repository.
-
-Facts are classed by how they age. Durable ones (lessons, preferences, constraints, decisions) are never
-ranked down for being old. Volatile ones (status, next steps, owners) are flagged "check live" once older
-than ``CONTEXT_STALE_AFTER_DAYS``. The class comes from markers in the relation's name.
+``CONTEXT_PROFILE`` names a built-in profile (``default``, ``examples/agency``), a path to a YAML file,
+or ``package.module:attribute``, so a private profile can live in your own code.
 """
 
 from __future__ import annotations
@@ -26,10 +14,15 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, create_model
 
+from ..settings import get_settings
+from .measures import parse_measures
+
 BUILTIN = Path(__file__).resolve().parents[1] / "profiles"
 _TYPE_NAME = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 _RELATION = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
+# Markers looked for in a relation's name. Durable facts are never flagged for age; volatile ones are, once
+# older than CONTEXT_STALE_AFTER_DAYS.
 DEFAULT_DURABLE = ("LEARN", "PREFER", "CONSTRAIN", "DECID", "REJECT", "TESTED", "VERDICT", "FAILED", "AVOID", "WANTS")
 DEFAULT_VOLATILE = ("STATUS", "NEXT", "WAITING", "OWNS", "OWNER", "ASSIGN", "BLOCK", "WORKS_ON", "WORKING_ON",
                     "STAGE", "DUE", "PLANS", "PROMISED")
@@ -63,7 +56,7 @@ class Profile:
     measures: list = field(default_factory=list)           # raw measure configs; see core.measures
 
     def ageing(self, relation_name):
-        """'durable', 'volatile' or 'normal' for a relation name such as NEXT_STEP or LEARNED."""
+        """'durable', 'volatile' or 'normal'."""
         name = (relation_name or "").upper()
         if any(marker in name for marker in self.durable):
             return "durable"
@@ -81,13 +74,11 @@ class Profile:
 
 
 def _model(name, description):
-    # No attribute fields on purpose: Graphiti makes one extra model call per entity for every typed
-    # field, and the same detail is already kept in the facts around the entity.
+    # No fields on purpose: Graphiti makes an extra model call per entity when its type has any.
     return create_model(name, __doc__=description.strip(), __base__=BaseModel)
 
 
 def from_dict(data, team=(), source="profile"):
-    """Builds a Profile from the YAML shape. Raises ProfileError naming what is wrong."""
     if not isinstance(data, dict):
         raise ProfileError(f"{source}: a profile is a mapping")
     name = data.get("name") or source
@@ -129,10 +120,7 @@ def from_dict(data, team=(), source="profile"):
         server_instructions=str(data.get("server_instructions") or DEFAULT_SERVER_INSTRUCTIONS).replace("{team}", team_text),
         measures=list(data.get("measures") or []),
     )
-    if profile.measures:
-        from .measures import parse_measures
-
-        parse_measures(profile.measures)  # fail at load, not at the first run
+    parse_measures(profile.measures)  # fail at load, not at the first run
     return profile
 
 
@@ -145,7 +133,7 @@ def load_profile(spec="default", team=()):
     if ":" in spec and not spec.endswith((".yaml", ".yml")) and not Path(spec).exists():
         module_name, _, attribute = spec.partition(":")
         value = getattr(importlib.import_module(module_name), attribute)
-        if callable(value) and not isinstance(value, (Profile, dict)):
+        if callable(value):
             value = value()
         return value if isinstance(value, Profile) else from_dict(value, team, spec)
     path = Path(spec)
@@ -161,11 +149,9 @@ def load_profile(spec="default", team=()):
 _current: Profile | None = None
 
 
-def get_profile(reload=False) -> Profile:
+def get_profile() -> Profile:
     global _current
-    if _current is None or reload:
-        from ..settings import get_settings
-
+    if _current is None:
         settings = get_settings()
         _current = load_profile(settings.profile, settings.team)
     return _current

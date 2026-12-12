@@ -1,12 +1,6 @@
-"""The ``serve`` role: a remote MCP server for AI tools at ``/mcp``, and ``/health``.
+"""The ``serve`` role: an MCP server at ``/mcp``, and ``/health``.
 
-Every request except ``/health`` needs ``Authorization: Bearer <token>``; the token identifies the
-person (``context-engine admin add-person``), and everything their assistant saves is attributed to
-them. With ``--with-worker`` (or ``CONTEXT_SERVE_WITH_WORKER=true``) the graph worker runs in the same
-process, for a one-service deployment.
-
-Tools: ``recall``, ``remember`` and ``correct``. Connectors that add tools register them here once
-they are configured (later steps), so an assistant never sees a tool that cannot work.
+The bearer token names the person, and what their assistant saves is attributed to them.
 """
 
 from __future__ import annotations
@@ -18,13 +12,20 @@ import json
 import logging
 from datetime import datetime, timezone
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+from .core.health import FILE_BEAT_SECONDS, Heart
+from .core.loop import wait
+from .core.memory import Memory
+from .core.profile import get_profile
 from .core.redact import redact
+from .core.store import Store
+from .core.worker import Worker
 
 log = logging.getLogger("context_engine.server")
 person_var = contextvars.ContextVar("person", default=None)
@@ -53,7 +54,6 @@ async def _call(fn, *args, **kwargs):
 
 
 async def _group(name):
-    """The group a tool call is about: None for 'all', the default group by its key, else a registered one."""
     if not name:
         return None
     if name.strip().lower() == state.settings.default_group:
@@ -64,6 +64,15 @@ async def _group(name):
         label = state.profile.group_label
         raise ValueError(f"No single {label} matches {name!r}. Known: {known or 'none registered yet'}")
     return found
+
+
+def _render_source(source):
+    text = f"{source['kind']} by {source['by']}"
+    if source.get("date"):
+        text += f" on {source['date']}"
+    if source.get("event"):
+        text += f" [event {source['event']}]"
+    return text
 
 
 def _render_fact(fact):
@@ -77,19 +86,13 @@ def _render_fact(fact):
         dates.append(f"recorded {fact['recorded']}")
     line += f" ({fact['relation']}; {', '.join(dates)})"
     if fact["sources"]:
-        line += " · source: " + "; ".join(
-            f"{s.get('kind')} by {s.get('by')}" + (f" on {s['date']}" if s.get("date") else "")
-            + (f" [event {s['event']}]" if s.get("event") else "")
-            for s in fact["sources"]
-        )
+        line += " · source: " + "; ".join(map(_render_source, fact["sources"]))
     if fact["check_live"]:
         line += f" · older than {state.settings.stale_after_days} days: check live data before relying on it"
     if fact["retired_note"]:
         line += f" · retired: {fact['retired_note']}"
     return line
 
-
-# ---- tools ------------------------------------------------------------------------------------
 
 async def recall(query: str, group: str | None = None) -> str:
     found = await _group(group)
@@ -170,8 +173,6 @@ def build_mcp(profile):
     return mcp
 
 
-# ---- service ----------------------------------------------------------------------------------
-
 async def health(request: Request):
     try:
         queue = await _call(state.store.queue_counts)
@@ -181,8 +182,6 @@ async def health(request: Request):
 
 
 class Auth:
-    """Resolves the bearer token to a person for every request except PUBLIC_PATHS."""
-
     def __init__(self, app):
         self.app = app
 
@@ -201,38 +200,27 @@ class Auth:
             person_var.reset(reset)
 
 
-def create_app(store=None, memory=None, settings=None, profile=None, run_worker=False, heart=None):
-    from .core.memory import Memory
-    from .core.profile import get_profile
-    from .core.store import Store
-    from .settings import get_settings
-
-    state.settings = settings or get_settings()
-    state.profile = profile or get_profile()
-    state.store = store or Store(state.settings.database_url, state.settings.db_schema,
-                                 default_group=state.settings.default_group, mask_amounts=state.profile.mask_amounts)
-    state.memory = memory or Memory(state.store, profile=state.profile, settings=state.settings)
-    mcp = build_mcp(state.profile)
+def create_app(store, memory, settings, profile, run_worker=False, heart=None):
+    state.store, state.memory, state.settings, state.profile = store, memory, settings, profile
+    mcp = build_mcp(profile)
     mcp_app = mcp.streamable_http_app()
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
-        from .core.worker import Worker
-
         stop = asyncio.Event()
         tasks = []
         async with mcp.session_manager.run():
             if heart:
                 tasks.append(asyncio.create_task(_beat(heart, stop)))
             if run_worker:
-                await state.memory.setup()
-                worker_heart = heart.__class__("worker", state.settings.health_dir, state.store) if heart else None
-                tasks.append(asyncio.create_task(Worker(state.store, state.memory, state.settings, worker_heart).run(stop)))
+                await memory.setup()
+                worker = Worker(store, memory, settings, Heart("worker", settings.health_dir, store))
+                tasks.append(asyncio.create_task(worker.run(stop)))
             yield
             stop.set()
             for task in tasks:
                 await task
-            await state.memory.close()
+            await memory.close()
 
     app = Starlette(routes=[Route("/health", health), Mount("/", app=mcp_app)], lifespan=lifespan)
     return Auth(app)
@@ -241,20 +229,13 @@ def create_app(store=None, memory=None, settings=None, profile=None, run_worker=
 async def _beat(heart, stop):
     while not stop.is_set():
         heart.beat()
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=5)
-        except asyncio.TimeoutError:
-            pass
+        await wait(stop, FILE_BEAT_SECONDS)
     heart.stop()
 
 
-def main(settings=None, with_worker=None, port=None):
-    import uvicorn
-
-    from .core.health import Heart
-    from .settings import get_settings
-
-    settings = settings or get_settings()
-    with_worker = settings.serve_with_worker if with_worker is None else with_worker
-    app = create_app(settings=settings, run_worker=with_worker, heart=Heart("serve", settings.health_dir))
+def main(settings, with_worker=False, port=None):
+    profile = get_profile()
+    store = Store.from_settings(settings, profile.mask_amounts)
+    app = create_app(store, Memory(store, profile, settings), settings, profile,
+                     run_worker=with_worker or settings.serve_with_worker, heart=Heart("serve", settings.health_dir))
     uvicorn.run(app, host="0.0.0.0", port=port or settings.port)

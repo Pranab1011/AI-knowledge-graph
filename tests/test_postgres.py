@@ -12,8 +12,16 @@ import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse, urlunparse
 
+import psycopg
 import pytest
 from conftest import ROOT, make_settings
+
+from context_engine.connectors import registry
+from context_engine.connectors.config import ConnectorOptions
+from context_engine.connectors.runner import run_connector
+from context_engine.core.storage import LocalStorage
+from context_engine.core.store import Store
+from context_engine.doctor import Doctor
 
 ADMIN = os.environ.get("CONTEXT_TEST_ADMIN_URL")
 pytestmark = pytest.mark.skipif(not ADMIN, reason="CONTEXT_TEST_ADMIN_URL not set")
@@ -29,8 +37,6 @@ def url_for(database, user=None, password=None):
 
 
 def admin_sql(sql, database=None):
-    import psycopg
-
     with psycopg.connect(url_for(database) if database else ADMIN, autocommit=True) as conn:
         conn.execute(sql)
 
@@ -61,14 +67,10 @@ def db():
 
 @pytest.fixture(scope="module")
 def store(db):
-    from context_engine.core.store import Store
-
     return Store(db["owner_url"], "memory", default_group="main")
 
 
 def test_migrations_are_recorded_once(db):
-    import psycopg
-
     with psycopg.connect(db["owner_url"]) as conn:
         ids = [r[0] for r in conn.execute("SELECT id FROM memory.schema_migrations ORDER BY id")]
         rls = conn.execute("SELECT bool_and(relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -78,10 +80,6 @@ def test_migrations_are_recorded_once(db):
 
 
 def test_a_granted_login_can_write_but_never_delete(db):
-    import psycopg
-
-    from context_engine.core.store import Store
-
     app_store = Store(db["app_url"], "memory", default_group="main")
     assert app_store.queue_episode(kind="note", author="t", name="from app", body="b", source_description="s")
     with psycopg.connect(db["app_url"], autocommit=True) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -134,8 +132,6 @@ def test_episodes_are_deduplicated_and_claimed_in_date_order(store):
 
 
 def test_abandoned_events_are_reclaimed(store, db):
-    import psycopg
-
     episode = store.queue_episode(kind="note", author="t", name="abandoned", body="b", source_description="s",
                                   reference_time=datetime(2000, 1, 1, tzinfo=timezone.utc))
     with psycopg.connect(db["owner_url"], autocommit=True) as conn:
@@ -145,8 +141,6 @@ def test_abandoned_events_are_reclaimed(store, db):
 
 
 def test_bad_values_are_refused_by_the_schema(store):
-    import psycopg
-
     with pytest.raises(psycopg.errors.CheckViolation):
         store.queue_episode(group_id="Not A Key", kind="note", author="t", name="x", body="b", source_description="s")
     with pytest.raises(psycopg.errors.CheckViolation):
@@ -154,8 +148,6 @@ def test_bad_values_are_refused_by_the_schema(store):
 
 
 def test_amounts_are_masked_when_the_profile_asks(db):
-    from context_engine.core.store import Store
-
     masking = Store(db["owner_url"], "memory", default_group="main", mask_amounts=True)
     episode_id = masking.queue_episode(kind="note", author="t", name="Fee $500", body="Agreed $500 a month",
                                        source_description="s")
@@ -180,11 +172,6 @@ def test_spending_heartbeats_and_locks(store):
 
 
 def test_dummy_connector_end_to_end(store, tmp_path):
-    from context_engine.connectors import registry
-    from context_engine.connectors.config import ConnectorOptions
-    from context_engine.connectors.runner import run_connector
-    from context_engine.core.storage import LocalStorage
-
     storage = LocalStorage(tmp_path)
     settings = make_settings(DATABASE_URL="unused", CONTEXT_DB_SCHEMA="memory")
 
@@ -198,12 +185,10 @@ def test_dummy_connector_end_to_end(store, tmp_path):
     keys = [r["dedupe_key"] for r in store._rows("SELECT dedupe_key FROM §episodes WHERE source = 'dummy' ORDER BY id")]
     assert keys == [f"dummy:{n}" for n in range(1, 7)]
     assert store.object_sha("dummy/notes/1.json") and len(storage.list("dummy")) == 6
-    assert [r["status"] for r in store.last_runs(2)] == ["ok", "ok"]
+    assert [r["status"] for r in store._rows("SELECT status FROM §connector_runs")] == ["ok", "ok"]
 
 
 def test_doctor_sees_the_schema_and_heartbeats(db):
-    from context_engine.doctor import Doctor
-
     settings = make_settings(DATABASE_URL=db["owner_url"], CONTEXT_DB_SCHEMA="memory", STORAGE_BACKEND="none")
     doctor = Doctor(settings).run()
     checks = {(c.section, c.name): c for c in doctor.checks}

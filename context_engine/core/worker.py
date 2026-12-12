@@ -1,25 +1,22 @@
-"""Moves saved events into the graph, one at a time, oldest first.
+"""The ``worker`` role: moves saved events into the graph.
 
-Saving an event makes several model calls and can take tens of seconds, so `remember` and the
-connectors only queue it. Events go in one at a time because Graphiti resolves each against what is
-already in the graph, and in date order so contradictions are judged in the order things happened. A
-failed event is retried up to store.MAX_ATTEMPTS times, then left as 'failed' with its error for a
-person to look at; it is never dropped.
-
-With ``CONTEXT_WORKER_DAILY_USD`` set, the worker stops taking events once the day's graph extraction
-has cost that much, and carries on the next day (UTC).
+One at a time and in date order, because Graphiti resolves each event against what is already there.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+
+from .health import FILE_BEAT_SECONDS, Heart
+from .loop import stop_on_signal, wait
+from .memory import Memory
+from .profile import get_profile
+from .store import GRAPH_SOURCE, Store
 
 log = logging.getLogger("context_engine.worker")
 IDLE_SECONDS = 5
 BUDGET_WAIT_SECONDS = 300
-GRAPH_SOURCE = "graph"
 
 
 class Worker:
@@ -31,7 +28,7 @@ class Worker:
         return cap is not None and self.store.spent(source=GRAPH_SOURCE) >= cap
 
     async def process_one(self):
-        """Processes the next waiting event. Returns False when there was nothing to do."""
+        """Returns False when the queue is empty."""
         episode = await asyncio.to_thread(self.store.claim_episode)
         if not episode:
             return False
@@ -52,55 +49,40 @@ class Worker:
         if released:
             log.info("returned %s interrupted events to the queue", released)
         while not stop.is_set():
-            wait = IDLE_SECONDS
+            pause = IDLE_SECONDS
             try:
                 if await asyncio.to_thread(self.over_budget):
                     log.info("today's graph budget (%s USD) is spent; waiting", self.settings.worker_daily_usd)
-                    busy, wait = False, BUDGET_WAIT_SECONDS
+                    busy, pause = False, BUDGET_WAIT_SECONDS
                 else:
                     busy = await self.process_one()
             except Exception:  # the database being briefly unreachable must not kill the worker
                 log.exception("worker could not reach the store")
                 busy = False
             if self.heart:
-                self.heart.beat({"at": datetime.now(timezone.utc).isoformat()})
+                self.heart.beat()
             if not busy:
-                await _sleep_until(stop, wait)
+                await _idle(stop, pause, self.heart)
 
 
-async def _sleep_until(stop, seconds):
-    """Waits `seconds`, waking early if stopped, in short steps so the heartbeat stays fresh."""
+async def _idle(stop, seconds, heart):
+    """Waits, beating often enough to stay healthy."""
     loop = asyncio.get_running_loop()
     end = loop.time() + seconds
-    while not stop.is_set() and loop.time() < end:
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=min(5, end - loop.time()))
-        except asyncio.TimeoutError:
-            pass
+    while not stop.is_set() and (left := end - loop.time()) > 0:
+        if heart:
+            heart.beat()
+        await wait(stop, min(FILE_BEAT_SECONDS, left))
 
 
-def main(settings=None):
-    """The `worker` role: the queue into the graph, until SIGTERM."""
-    import signal
-
-    from ..settings import get_settings
-    from .health import Heart
-    from .memory import Memory
-    from .profile import get_profile
-    from .store import Store
-
-    settings = settings or get_settings()
+def main(settings):
     profile = get_profile()
-    store = Store(settings.database_url, settings.db_schema, default_group=settings.default_group,
-                  mask_amounts=profile.mask_amounts)
-    memory = Memory(store, profile=profile, settings=settings)
+    store = Store.from_settings(settings, profile.mask_amounts)
+    memory = Memory(store, profile, settings)
     heart = Heart("worker", settings.health_dir, store)
 
     async def go():
-        stop = asyncio.Event()
-        loop = asyncio.get_running_loop()
-        for name in ("SIGTERM", "SIGINT"):
-            loop.add_signal_handler(getattr(signal, name), stop.set)
+        stop = stop_on_signal()
         heart.beat()
         await memory.setup()
         log.info("graph ready; waiting for events")

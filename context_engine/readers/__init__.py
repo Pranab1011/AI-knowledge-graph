@@ -1,22 +1,17 @@
-"""Readers: read-only access to live data that memory points to (a warehouse, an app's database).
+"""Read-only access to the live databases memory points to. Only the interface exists so far.
 
-Memory keeps what happened and why; the live databases keep the figures. A reader answers ``fetch``
-and ``query`` tools and runs scorecard measures (``core.measures``), always inside a read-only
-transaction with a statement timeout and a row cap.
-
-Not built yet: the pluggable SQL reader is a later step. This package holds the interface it will meet.
+Memory keeps what happened and why; the live databases keep the figures.
 """
 
 from __future__ import annotations
 
 
 class Reader:
-    """One read-only source, named in configuration (``reader: warehouse`` in a measure)."""
+    """One read-only source, named by a measure (``reader: warehouse``)."""
 
     name: str = ""
 
     def describe(self, schema=None, table=None) -> list:
-        """The tables and columns this reader may read."""
         raise NotImplementedError
 
     def query(self, sql, params=None, max_rows=200, timeout_ms=30000) -> dict:

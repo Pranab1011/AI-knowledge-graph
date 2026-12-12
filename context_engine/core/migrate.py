@@ -1,27 +1,21 @@
 """Creates and updates the engine's schema. Safe to run any number of times.
 
-    context-engine migrate                       # the schema named by CONTEXT_DB_SCHEMA (default: context)
-    context-engine migrate --grant-to app_role   # also let an existing, separate login use it
-
-It needs rights on its own schema only: if the schema exists and the login owns it (or may create in
-it), no database-wide privilege is used. Migrations are SQL files with a ``{schema}`` placeholder:
-the core's, then those of each enabled connector that ships its own. Each file runs once; what ran is
-kept in ``<schema>.schema_migrations``. Everything runs in one transaction: a failure changes nothing.
+Migrations are SQL files with a ``{schema}`` placeholder. They all run in one transaction, and need
+rights on the engine's own schema only.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..settings import SQL_NAME
 from .db import connect
 
 log = logging.getLogger("context_engine.migrate")
 CORE_MIGRATIONS = Path(__file__).resolve().parent / "migrations"
-_ROLE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 
 @dataclass(frozen=True)
@@ -43,25 +37,19 @@ def migrations_in(folder, prefix):
 
 
 def all_migrations(connector_dirs=()):
-    """The core's migrations, then each connector's, in name order within each."""
+    """The core's migrations, then each connector's."""
     found = migrations_in(CORE_MIGRATIONS, "core")
     for name, folder in sorted(connector_dirs):
         found += migrations_in(folder, f"connector/{name}")
     return found
 
 
-def render(sql, schema):
-    return sql.format(schema=schema)
-
-
-def migrate(url, schema="context", migrations=None, grant_to=None, out=print):
-    """Applies what has not run yet. Returns the ids applied."""
-    if not _ROLE.match(schema):
+def migrate(url, schema, migrations, grant_to=None):
+    if not SQL_NAME.match(schema):
         raise ValueError(f"bad schema name {schema!r}")
-    if grant_to and not _ROLE.match(grant_to):
+    if grant_to and not SQL_NAME.match(grant_to):
         raise ValueError(f"bad role name {grant_to!r}")
-    migrations = all_migrations() if migrations is None else migrations
-    applied_now = []
+    applied = []
     with connect(url, dict_rows=False) as conn:
         cur = conn.cursor()
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"context-engine-migrate:{schema}",))
@@ -70,7 +58,7 @@ def migrate(url, schema="context", migrations=None, grant_to=None, out=print):
         if row is None:
             cur.execute(f"CREATE SCHEMA {schema}")
             owns = True
-            out(f"Created schema {schema}.")
+            print(f"Created schema {schema}.")
         else:
             owns = bool(row[0])
         cur.execute(f"""CREATE TABLE IF NOT EXISTS {schema}.schema_migrations (
@@ -82,20 +70,19 @@ def migrate(url, schema="context", migrations=None, grant_to=None, out=print):
                 if done[migration.id] != migration.checksum:
                     log.warning("%s changed after it was applied; it is not run again. Add a new file instead.", migration.id)
                 continue
-            cur.execute(render(migration.sql, schema))
+            cur.execute(migration.sql.format(schema=schema))
             cur.execute(f"INSERT INTO {schema}.schema_migrations (id, checksum) VALUES (%s, %s)",
                         (migration.id, migration.checksum))
-            applied_now.append(migration.id)
+            applied.append(migration.id)
         _harden(cur, schema, owns)
         if grant_to:
             _grant(cur, schema, grant_to)
         conn.commit()
-    out(f"Schema {schema} is up to date" + (f"; applied {', '.join(applied_now)}." if applied_now else "; nothing to apply."))
-    return applied_now
+    print(f"Schema {schema} is up to date; " + (f"applied {', '.join(applied)}." if applied else "nothing to apply."))
 
 
 def _harden(cur, schema, owns):
-    """Row-level security on every table the login owns, and on Supabase, the public API roles kept out."""
+    """Row-level security on every table the login owns; on Supabase, the public API roles are kept out too."""
     cur.execute("""SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                    WHERE n.nspname = %s AND c.relkind = 'r' AND pg_get_userbyid(c.relowner) = current_user""", (schema,))
     for (table,) in cur.fetchall():
@@ -108,7 +95,7 @@ def _harden(cur, schema, owns):
 
 
 def _grant(cur, schema, role):
-    """Lets a separate, existing login read and write the engine's tables (no DELETE)."""
+    """Lets an existing login read and write the engine's tables, but never delete."""
     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
     if not cur.fetchone():
         raise SystemExit(f"Role {role} does not exist; create it first (the engine never creates logins).")
@@ -123,9 +110,8 @@ def _grant(cur, schema, role):
             cur.execute(f'CREATE POLICY {role}_access ON {schema}."{table}" TO {role} USING (true) WITH CHECK (true)')
 
 
-def pending(url, schema="context", migrations=None):
-    """Ids not yet applied (for doctor). Raises if the database cannot be reached."""
-    migrations = all_migrations() if migrations is None else migrations
+def pending(url, schema, migrations):
+    """Ids of the migrations not yet applied."""
     with connect(url, dict_rows=False) as conn:
         cur = conn.cursor()
         cur.execute("SELECT to_regclass(%s)", (f"{schema}.schema_migrations",))

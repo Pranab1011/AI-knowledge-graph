@@ -1,5 +1,3 @@
-"""What every model request sends, and the Voyage embedder's batching and retries."""
-
 import asyncio
 from types import SimpleNamespace
 from unittest import mock

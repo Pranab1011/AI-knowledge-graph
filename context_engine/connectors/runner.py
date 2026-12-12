@@ -1,17 +1,7 @@
 """Runs a connector: cursor in, items fetched, events saved, cursor out.
 
-For each account of the connector, under a lock so two runs never overlap:
-
-1. read its cursor from ``connector_state``;
-2. ``fetch`` (retried on transient failures), keeping raw files through ``ctx.put_raw``;
-3. ``to_events``; every event is redacted (and amounts masked, if the profile says so) and queued for
-   the graph, de-duplicated by its ``dedupe_key``;
-4. save the new cursor, and repeat while the connector says there is more (up to ``max_pages``).
-
 The cursor moves only after a page's events are saved, so a crash re-reads at most one page, and the
-dedupe keys stop that page being saved twice. Model calls inside a connector go through ``ctx.write``,
-which stops the run once the day's spend cap is reached; the run is then 'partial' and resumes from
-its cursor next time.
+dedupe keys stop that page being saved twice.
 """
 
 from __future__ import annotations
@@ -24,14 +14,17 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+import httpx
+
 from ..core.redact import mask_amounts, redact
-from .base import ConnectorError, Event, FetchResult, RetryableError
+from ..core.store import GRAPH_SOURCE
+from ..settings import GROUP_KEY
+from .base import Event, FetchResult, RetryableError
 from .config import resolve_settings
 
 log = logging.getLogger("context_engine.connectors")
 _KIND = re.compile(r"^[a-z][a-z0-9_]*$")
-_GROUP = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-GRAPH_SOURCE = "graph"
+RETRY_STATUSES = (408, 425, 429, 500, 502, 503, 504)
 
 
 class BudgetExceeded(RuntimeError):
@@ -39,16 +32,18 @@ class BudgetExceeded(RuntimeError):
 
 
 class Budget:
-    """The daily model spend cap: one per connector (connectors.yaml `daily_usd`) and one for all
-    connectors together (CONTEXT_DAILY_USD). The graph worker's own spending is capped separately."""
+    """Today's model spend caps for one connector: its own and the one all connectors share."""
 
     def __init__(self, store, source, total_cap, own_cap=None):
-        self.store, self.source, self.total_cap, self.own_cap = store, source, total_cap, own_cap
+        self.store = store
+        self.source = source
+        self.total_cap = total_cap
+        self.own_cap = own_cap
 
     def check(self):
         if self.own_cap is not None and self.store.spent(source=self.source) >= self.own_cap:
             raise BudgetExceeded(f"{self.source} has spent its {self.own_cap} USD for today")
-        if self.total_cap is not None and self.store.spent(exclude=GRAPH_SOURCE) >= self.total_cap:
+        if self.store.spent(exclude=GRAPH_SOURCE) >= self.total_cap:
             raise BudgetExceeded(f"connectors have spent today's {self.total_cap} USD (CONTEXT_DAILY_USD)")
 
     def record(self, input_tokens, output_tokens, usd):
@@ -58,13 +53,18 @@ class Budget:
 class Context:
     """What a connector's fetch and to_events receive."""
 
-    def __init__(self, connector, account, values, settings, store, storage, budget, profile=None, writer=None,
-                 now=None):
-        self.connector, self.account, self.values = connector, account, values
+    def __init__(self, connector, account, values, settings, store=None, storage=None, budget=None, profile=None,
+                 writer=None):
+        self.connector = connector
+        self.account = account
+        self.values = values
         self.engine = settings
-        self.store, self.storage, self.budget, self.profile = store, storage, budget, profile
+        self.store = store
+        self.storage = storage
+        self.budget = budget
+        self.profile = profile
         self._writer = writer
-        self.now = now or datetime.now(timezone.utc)
+        self.now = datetime.now(timezone.utc)
         self.log = logging.getLogger(f"context_engine.connectors.{connector}")
 
     def setting(self, name, default=None):
@@ -76,12 +76,11 @@ class Context:
         return self.storage is not None and self.storage.kind != "none"
 
     def put_raw(self, path, data, content_type=None, external_id=None, occurred_at=None, attributes=None):
-        """Keeps a raw file under <connector>/[<account>/]<path>. A file with the same content is not
-        written again. Returns the stored path."""
+        """Keeps a raw file under <connector>/[<account>/]<path>, unless it is there already. Returns that path."""
         if isinstance(data, str):
             data = data.encode("utf-8")
-        prefix = self.connector + "/" + (f"{self.account}/" if self.account else "")
-        full = prefix + str(path).lstrip("/")
+        folder = f"{self.connector}/{self.account}" if self.account else self.connector
+        full = f"{folder}/{str(path).lstrip('/')}"
         sha = hashlib.sha256(data).hexdigest()
         if self.store.object_sha(full) == sha:
             return full
@@ -91,7 +90,7 @@ class Context:
         return full
 
     async def write(self, system, prompt, max_tokens=1200):
-        """A model call within the daily cap. The prompt is redacted first. Returns the text."""
+        """Asks the model, within the daily cap. The prompt is redacted first."""
         self.budget.check()
         writer = self._writer
         if writer is None:
@@ -102,22 +101,9 @@ class Context:
 
 
 def _transient(error):
-    if isinstance(error, RetryableError):
-        return True
-    if isinstance(error, ConnectorError):
-        return False
-    if isinstance(error, (TimeoutError, ConnectionError, asyncio.TimeoutError)):
-        return True
-    try:
-        import httpx
-
-        if isinstance(error, httpx.TransportError):
-            return True
-        if isinstance(error, httpx.HTTPStatusError):
-            return error.response.status_code in (408, 425, 429, 500, 502, 503, 504)
-    except ImportError:  # pragma: no cover
-        pass
-    return False
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in RETRY_STATUSES
+    return isinstance(error, (RetryableError, TimeoutError, ConnectionError, asyncio.TimeoutError, httpx.TransportError))
 
 
 async def call(fn, *args):
@@ -140,13 +126,13 @@ async def with_retries(fn, *args, attempts=4, base_delay=2.0, sleep=asyncio.slee
 
 
 def clean_event(event: Event, connector, default_group, amounts=False):
-    """The event as it is saved: redacted, amounts masked when asked, fields checked."""
+    """The event as a row: checked, redacted, and with amounts masked when asked."""
     if not isinstance(event, Event):
         raise TypeError(f"{connector}: to_events must return Event objects")
     if not _KIND.match(event.kind or ""):
         raise ValueError(f"{connector}: bad event kind {event.kind!r}")
     group = event.group or default_group
-    if not _GROUP.match(group):
+    if not GROUP_KEY.match(group):
         raise ValueError(f"{connector}: bad group key {group!r}")
     if event.trust not in ("exact", "high", "medium", "low"):
         raise ValueError(f"{connector}: bad trust {event.trust!r}")
@@ -192,7 +178,7 @@ async def run_connector(connector, option, *, store, storage, settings, profile=
     if resolved.missing:
         report.accounts.append(AccountReport("", "failed", error="missing settings: " + ", ".join(resolved.missing)))
         return report
-    budget = Budget(store, connector.name, settings.daily_usd, option.daily_usd if option else None)
+    budget = Budget(store, connector.name, settings.daily_usd, option.daily_usd)
     amounts = bool(profile and profile.mask_amounts)
     base = Context(connector.name, "", resolved.values, settings, store, storage, budget, profile, writer)
     try:
@@ -221,11 +207,13 @@ async def _run_account(connector, ctx, store, settings, amounts, trigger, sleep)
                 fetched = await with_retries(connector.fetch, ctx, cursor, sleep=sleep)
                 if not isinstance(fetched, FetchResult):
                     raise TypeError(f"{connector.name}.fetch must return a FetchResult")
-                events = await with_retries(connector.to_events, ctx, fetched.items, sleep=sleep) if fetched.items else []
+                events = []
+                if fetched.items:
+                    events = await with_retries(connector.to_events, ctx, fetched.items, sleep=sleep)
                 saved = 0
                 for event in events or []:
                     row = clean_event(event, connector.name, settings.default_group, amounts)
-                    if await asyncio.to_thread(lambda r=row: store.queue_episode(**r)) is not None:
+                    if await asyncio.to_thread(store.queue_episode, **row) is not None:
                         saved += 1
                 await asyncio.to_thread(store.save_cursor, connector.name, account, fetched.cursor, len(fetched.items), saved)
                 cursor = fetched.cursor

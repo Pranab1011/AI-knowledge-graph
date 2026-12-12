@@ -1,5 +1,3 @@
-"""The connector framework: on and off by configuration, settings, the runner's guarantees, jobs."""
-
 import asyncio
 import sys
 from datetime import datetime, timezone
@@ -7,9 +5,10 @@ from datetime import datetime, timezone
 import pytest
 from conftest import FakeStore, make_settings
 
+import context_engine.jobs as jobs_module
 from context_engine.connectors import registry
 from context_engine.connectors.base import Auth, Connector, ConnectorError, Event, FetchResult, RetryableError, Setting
-from context_engine.connectors.config import ConnectorOptions, enabled_names, load_options, resolve_settings
+from context_engine.connectors.config import ConnectorOptions, load_options, resolve_settings
 from context_engine.connectors.runner import run_connector, with_retries
 from context_engine.core.profile import load_profile
 from context_engine.core.storage import LocalStorage, NoStorage
@@ -27,12 +26,14 @@ def run(connector, store, storage=None, settings=None, option=None, profile=None
                                      profile=profile, writer=writer, sleep=no_sleep))
 
 
-# ---- on and off -------------------------------------------------------------------------------
-
 def write_config(tmp_path, text):
     path = tmp_path / "connectors.yaml"
     path.write_text(text)
     return str(path)
+
+
+def enabled_names(settings):
+    return [name for name, option in load_options(settings).items() if option.enabled]
 
 
 def test_nothing_is_on_by_default(tmp_path):
@@ -46,7 +47,6 @@ def test_file_and_environment(tmp_path):
     options = load_options(make_settings(CONNECTORS_FILE=path))
     assert options["dummy"].enabled and options["dummy"].schedule == "*/5 * * * *"
     assert options["dummy"].daily_usd == 0.5 and options["dummy"].settings == {"DUMMY_ITEMS": 2}
-    # CONNECTORS decides exactly which are on; the file still gives their options.
     options = load_options(make_settings(CONNECTORS_FILE=path, CONNECTORS="other"))
     assert not options["dummy"].enabled and options["other"].enabled
     assert enabled_names(make_settings(CONNECTORS_FILE=path, CONNECTORS="")) == []
@@ -80,8 +80,6 @@ def test_settings_resolution():
     assert resolved.values == {"KEY_A": "env", "PLAIN": "from-file", "OPTIONAL": "7", "SECRET_IN_FILE": None}
     assert resolved.missing == ["SECRET_IN_FILE"] and resolved.misplaced == ["SECRET_IN_FILE"]
 
-
-# ---- the runner -------------------------------------------------------------------------------
 
 def test_dummy_end_to_end_with_raw_files(tmp_path):
     store, storage = FakeStore(), LocalStorage(tmp_path)
@@ -232,9 +230,7 @@ def test_bad_events_fail_the_run():
     assert not run(Bad(), FakeStore()).ok
 
 
-# ---- jobs -------------------------------------------------------------------------------------
-
-def test_jobs_once_exit_codes(monkeypatch):
+def test_jobs_once_exit_codes():
     class Fails(Pages):
         name = "fails"
         settings = ()
@@ -255,8 +251,6 @@ def test_jobs_once_exit_codes(monkeypatch):
 
 
 def test_scheduler_runs_what_is_due_once_per_minute(tmp_path, monkeypatch):
-    import context_engine.jobs as jobs_module
-
     monkeypatch.setattr(jobs_module, "TICK_SECONDS", 0.01)
     path = write_config(tmp_path, "connectors:\n  dummy:\n    enabled: true\n    schedule: '0 * * * *'\n")
     store = FakeStore()

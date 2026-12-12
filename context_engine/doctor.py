@@ -1,11 +1,6 @@
 """``context-engine doctor``: what is configured, what is missing, and whether each part can be reached.
 
-    context-engine doctor              # settings, connectivity, connectors, roles
-    context-engine doctor --offline    # settings and connectors only; nothing is contacted
-    context-engine doctor --json
-
-It never prints a secret: settings show as set or missing, and URLs without their password. Disabled
-connectors are listed by name and never imported. The exit code is 1 if anything failed.
+It never prints a secret, and never imports a disabled connector.
 """
 
 from __future__ import annotations
@@ -18,7 +13,12 @@ from urllib.parse import urlparse
 
 from .connectors import registry
 from .connectors.config import ConfigError, load_options, resolve_settings
+from .connectors.runner import Context, call
 from .core.cron import Cron, CronError
+from .core.migrate import all_migrations, pending
+from .core.profile import load_profile
+from .core.storage import storage_from_settings
+from .core.store import Store
 
 MARK = {"ok": "ok  ", "warn": "warn", "fail": "FAIL", "off": "off ", "skip": "skip"}
 
@@ -34,17 +34,24 @@ class Check:
 def _where(url):
     """A database or graph URL without its credentials."""
     try:
-        parts = urlparse(url)
+        parts = urlparse(url or "")
         port = f":{parts.port}" if parts.port else ""
         return f"{parts.scheme}://{parts.hostname}{port}{parts.path or ''}"
     except ValueError:
         return "(unparseable URL)"
 
 
+def _reason(error):
+    lines = str(error).splitlines()
+    return f"{type(error).__name__}: {lines[0][:200]}" if lines else type(error).__name__
+
+
 class Doctor:
-    def __init__(self, settings, offline=False, extra_connectors=None, store=None, storage=None):
-        self.settings, self.offline, self.extra = settings, offline, extra_connectors
-        self.checks, self._store, self._storage = [], store, storage
+    def __init__(self, settings, offline=False, extra_connectors=None):
+        self.settings = settings
+        self.offline = offline
+        self.extra = extra_connectors
+        self.checks = []
         self.database_ok = False
 
     def add(self, section, name, status, detail=""):
@@ -63,125 +70,113 @@ class Doctor:
             self.roles()
         return self
 
-    # ---- settings -------------------------------------------------------------------------------
+    def setting(self, name, ok, detail, problem):
+        self.add("settings", name, "ok" if ok else "fail", detail if ok else problem)
 
     def core_settings(self):
         s = self.settings
-        self.add("settings", "database", "ok" if s.database_url else "fail",
-                 f"{_where(s.database_url)}, schema {s.db_schema}" if s.database_url else "DATABASE_URL is not set")
-        self.add("settings", "graph", "ok" if s.neo4j_uri and s.neo4j_password else "fail",
-                 _where(s.neo4j_uri) if s.neo4j_uri and s.neo4j_password
-                 else "NEO4J_URI and NEO4J_PASSWORD must both be set")
-        self.add("settings", "model", "ok" if s.anthropic_api_key else "fail",
-                 f"{s.model}, effort {s.effort}" if s.anthropic_api_key else "ANTHROPIC_API_KEY is not set")
-        self.add("settings", "embeddings", "ok" if s.voyage_api_key else "fail",
-                 f"{s.embedding_model}, {s.embedding_dimensions} dimensions" if s.voyage_api_key
-                 else "VOYAGE_API_KEY is not set")
+        self.setting("database", s.database_url, f"{_where(s.database_url)}, schema {s.db_schema}",
+                     "DATABASE_URL is not set")
+        self.setting("graph", s.neo4j_uri and s.neo4j_password, _where(s.neo4j_uri),
+                     "NEO4J_URI and NEO4J_PASSWORD must both be set")
+        self.setting("model", s.anthropic_api_key, f"{s.model}, effort {s.effort}", "ANTHROPIC_API_KEY is not set")
+        self.setting("embeddings", s.voyage_api_key, f"{s.embedding_model}, {s.embedding_dimensions} dimensions",
+                     "VOYAGE_API_KEY is not set")
         try:
-            from .core.profile import load_profile
-
             profile = load_profile(s.profile, s.team)
             self.add("settings", "profile", "ok",
-                     f"{profile.name}: {len(profile.entity_types)} entity types, {len(profile.edge_types)} relations"
-                     + (f", {len(profile.measures)} measures" if profile.measures else ""))
+                     f"{profile.name}: {len(profile.entity_types)} entity types, {len(profile.edge_types)} relations, "
+                     f"{len(profile.measures)} measures")
         except Exception as error:
             self.add("settings", "profile", "fail", f"{s.profile}: {error}")
-        self.add("settings", "storage", "ok" if s.storage_backend != "s3" or s.s3_bucket else "fail",
-                 {"local": f"local folder {s.storage_path}", "none": "none (raw files are not kept)",
-                  "s3": f"S3 bucket {s.s3_bucket or '(S3_BUCKET missing)'}"
-                        + (f" at {s.s3_endpoint_url}" if s.s3_endpoint_url else "")}[s.storage_backend])
-        self.add("settings", "spending", "ok",
-                 f"connectors {s.daily_usd} USD/day; graph "
-                 + (f"{s.worker_daily_usd} USD/day" if s.worker_daily_usd is not None else "uncapped"))
-        telemetry = s.get("GRAPHITI_TELEMETRY_ENABLED", "false").lower()
-        self.add("settings", "telemetry", "ok" if telemetry == "false" else "warn",
-                 "Graphiti telemetry off" if telemetry == "false" else "Graphiti telemetry is on")
-
-    # ---- connectivity ---------------------------------------------------------------------------
+        if s.storage_backend == "s3":
+            self.setting("storage", s.s3_bucket, f"S3 bucket {s.s3_bucket} at {s.s3_endpoint_url or 'AWS'}",
+                         "S3_BUCKET is not set")
+        elif s.storage_backend == "local":
+            self.add("settings", "storage", "ok", f"local folder {s.storage_path}")
+        else:
+            self.add("settings", "storage", "ok", "none (raw files are not kept)")
+        graph_cap = "uncapped" if s.worker_daily_usd is None else f"{s.worker_daily_usd} USD/day"
+        self.add("settings", "spending", "ok", f"connectors {s.daily_usd} USD/day; graph {graph_cap}")
+        if s.get("GRAPHITI_TELEMETRY_ENABLED", "false").lower() == "false":
+            self.add("settings", "telemetry", "ok", "Graphiti telemetry off")
+        else:
+            self.add("settings", "telemetry", "warn", "Graphiti telemetry is on")
 
     def connectivity(self):
         s = self.settings
         if s.database_url:
-            try:
-                from .core import migrate as migrations
-
-                missing = migrations.pending(s.database_url, s.db_schema, self._migrations())
-                self.database_ok = True
-                self.add("reach", "database", "ok" if not missing else "warn",
-                         "reachable, schema up to date" if not missing
-                         else f"reachable; run `context-engine migrate` ({len(missing)} migrations to apply)")
-                self.database_ok = not missing
-            except Exception as error:
-                self.add("reach", "database", "fail", f"{type(error).__name__}: {str(error).splitlines()[0][:200]}")
+            self.reach("database", self._database)
         if s.neo4j_uri and s.neo4j_password:
-            try:
-                from neo4j import GraphDatabase
-
-                uri, user, password, database = s.neo4j()
-                with GraphDatabase.driver(uri, auth=(user, password)) as driver:
-                    driver.verify_connectivity()
-                    driver.execute_query("RETURN 1", database_=database)
-                self.add("reach", "graph", "ok", f"reachable, database {database}")
-            except Exception as error:
-                self.add("reach", "graph", "fail", f"{type(error).__name__}: {str(error).splitlines()[0][:200]}")
+            self.reach("graph", self._graph)
         if s.anthropic_api_key:
-            try:
-                from anthropic import Anthropic
-
-                Anthropic(api_key=s.anthropic_api_key, max_retries=1).models.retrieve(s.model)
-                self.add("reach", "model", "ok", f"{s.model} available")
-            except Exception as error:
-                self.add("reach", "model", "fail", f"{type(error).__name__}: {str(error).splitlines()[0][:200]}")
+            self.reach("model", self._model)
         if s.voyage_api_key:
             self.add("reach", "embeddings", "skip", "not contacted (a check would cost an embedding)")
+        self.reach("storage", self._storage)
+
+    def reach(self, name, check):
         try:
-            storage = self._storage or self._make_storage()
-            storage.check()
-            self.add("reach", "storage", "ok", storage.describe())
+            status, detail = check()
         except Exception as error:
-            self.add("reach", "storage", "fail", f"{type(error).__name__}: {error}")
+            status, detail = "fail", _reason(error)
+        self.add("reach", name, status, detail)
 
-    def _make_storage(self):
-        from .core.storage import storage_from_settings
+    def _database(self):
+        missing = pending(self.settings.database_url, self.settings.db_schema, self._migrations())
+        if missing:
+            return "warn", f"reachable; run `context-engine migrate` ({len(missing)} migrations to apply)"
+        self.database_ok = True
+        return "ok", "reachable, schema up to date"
 
-        return storage_from_settings(self.settings)
+    def _graph(self):
+        from neo4j import GraphDatabase
+
+        uri, user, password, database = self.settings.neo4j()
+        with GraphDatabase.driver(uri, auth=(user, password)) as driver:
+            driver.execute_query("RETURN 1", database_=database)
+        return "ok", f"reachable, database {database}"
+
+    def _model(self):
+        from anthropic import Anthropic
+
+        Anthropic(api_key=self.settings.anthropic_api_key, max_retries=1).models.retrieve(self.settings.model)
+        return "ok", f"{self.settings.model} available"
+
+    def _storage(self):
+        storage = storage_from_settings(self.settings)
+        storage.check()
+        return "ok", storage.describe()
 
     def _migrations(self):
-        from .core.migrate import all_migrations
+        return all_migrations([(c.name, c.migrations) for c in self.enabled_connectors(quiet=True) if c.migrations])
 
-        dirs = []
-        for connector, _option in self._enabled_connectors(quiet=True):
-            if connector.migrations:
-                dirs.append((connector.name, connector.migrations))
-        return all_migrations(dirs)
-
-    # ---- connectors -----------------------------------------------------------------------------
-
-    def _enabled_connectors(self, quiet=False):
+    def enabled_connectors(self, quiet=False):
+        """The connectors that are on. `quiet` leaves out any that cannot be loaded, instead of raising."""
         try:
             options = load_options(self.settings)
         except ConfigError:
             return []
         out = []
         for name, option in sorted(options.items()):
-            if option.enabled:
-                try:
-                    out.append((registry.load(name, self.extra), option))
-                except Exception:
-                    if not quiet:
-                        raise
+            if not option.enabled:
+                continue
+            try:
+                out.append(registry.load(name, self.extra))
+            except Exception:
+                if not quiet:
+                    raise
         return out
 
     def connectors(self):
         try:
             options = load_options(self.settings)
-        except (ConfigError, Exception) as error:
+        except Exception as error:
             self.add("connectors", "config", "fail", f"{self.settings.connectors_file}: {error}")
             return
-        known = dict(registry.available())
-        known.update({name: "" for name in (self.extra or {})})
+        known = set(registry.available()) | set(self.extra or {})
         source = "CONNECTORS" if self.settings.connectors is not None else self.settings.connectors_file
-        for name in sorted(set(known) | set(options)):
+        for name in sorted(known | set(options)):
             option = options.get(name)
             if not option or not option.enabled:
                 self.add("connectors", name, "off", "disabled" if name in known else "named in config but not installed")
@@ -216,24 +211,16 @@ class Doctor:
             self.add("connectors", name, "ok", "enabled, settings complete; " + ", ".join(notes))
             return
         try:
-            from .connectors.runner import Context, call
-
-            ctx = Context(name, "", resolved.values, self.settings, None, None, None)
-            result = asyncio.run(call(connector.check, ctx))
+            result = asyncio.run(call(connector.check, Context(name, "", resolved.values, self.settings)))
             self.add("connectors", name, "ok", f"enabled, {result}; " + ", ".join(notes))
         except Exception as error:
             self.add("connectors", name, "fail", f"check failed: {type(error).__name__}: {error}")
 
-    # ---- roles ----------------------------------------------------------------------------------
-
     def roles(self):
         try:
-            from .core.store import Store
-
-            store = self._store or Store(self.settings.database_url, self.settings.db_schema,
-                                         default_group=self.settings.default_group)
+            store = Store.from_settings(self.settings)
             beats = store.heartbeats()
-            last_runs = store.connector_states()
+            states = store.connector_states()
         except Exception as error:
             self.add("roles", "heartbeats", "warn", f"could not be read: {type(error).__name__}")
             return
@@ -249,14 +236,14 @@ class Doctor:
             age = (now - beat["beat_at"]).total_seconds()
             self.add("roles", role, "ok" if age < 300 else "warn",
                      f"last seen {int(age)}s ago on {beat['instance']}")
-        for state in last_runs:
+        for state in states:
             label = state["connector"] + (f" ({state['account']})" if state["account"] else "")
-            status = "warn" if state["last_error"] else "ok"
-            when = state["last_ok_at"].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if state["last_ok_at"] else "never"
-            self.add("runs", label, status, f"last good run {when}"
-                     + (f"; last error: {state['last_error'][:160]}" if state["last_error"] else ""))
-
-    # ---- output ---------------------------------------------------------------------------------
+            detail = "last good run never"
+            if state["last_ok_at"]:
+                detail = f"last good run {state['last_ok_at'].astimezone(timezone.utc):%Y-%m-%d %H:%M UTC}"
+            if state["last_error"]:
+                detail += f"; last error: {state['last_error'][:160]}"
+            self.add("runs", label, "warn" if state["last_error"] else "ok", detail)
 
     def text(self):
         lines, section = [], None
@@ -272,9 +259,7 @@ class Doctor:
         return json.dumps({"ok": not self.failed, "checks": [asdict(c) for c in self.checks]}, indent=2)
 
 
-def main(offline=False, as_json=False, settings=None, out=print):
-    from .settings import get_settings
-
-    doctor = Doctor(settings or get_settings(), offline=offline).run()
-    out(doctor.json() if as_json else doctor.text())
+def main(settings, offline=False, as_json=False):
+    doctor = Doctor(settings, offline=offline).run()
+    print(doctor.json() if as_json else doctor.text())
     return 1 if doctor.failed else 0

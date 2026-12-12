@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from conftest import make_settings
 
@@ -13,8 +15,6 @@ def test_defaults_are_neutral_and_telemetry_is_off():
     assert settings.embedding_model == "voyage-4" and settings.embedding_dimensions == 1024
     assert settings.storage_backend == "local"
     assert settings.connectors is None
-    import os
-
     assert os.environ["GRAPHITI_TELEMETRY_ENABLED"] == "false"
 
 

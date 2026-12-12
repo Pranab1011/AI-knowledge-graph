@@ -1,13 +1,4 @@
-"""Where connectors keep raw files (a call's transcript, an email thread as fetched, a post's media).
-
-``STORAGE_BACKEND`` chooses:
-
-- ``local``: a folder (``STORAGE_PATH``, default ``./data/objects``); mount a volume there in a container.
-- ``s3``: any S3-compatible store: AWS S3, MinIO, Cloudflare R2, Supabase Storage's S3 endpoint.
-  ``S3_BUCKET``, and for anything but AWS ``S3_ENDPOINT_URL``; keys in ``S3_ACCESS_KEY_ID`` and
-  ``S3_SECRET_ACCESS_KEY`` (or the usual AWS variables), optional ``S3_REGION`` and ``S3_PREFIX``.
-  Needs the ``s3`` extra (boto3).
-- ``none``: nothing is kept; connectors that need raw files say so in doctor.
+"""Where connectors keep raw files: a local folder, an S3-compatible store, or nowhere.
 
 Paths are relative, '/'-separated, and may not climb out of the store.
 """
@@ -49,7 +40,7 @@ class Storage:
         raise NotImplementedError
 
     def check(self):
-        """Raises if the store cannot be used. Writes nothing."""
+        """Raises if the store cannot be used."""
         self.list("")
 
     def describe(self):
@@ -107,13 +98,11 @@ class LocalStorage(Storage):
         base = self.root / clean_path(prefix) if prefix else self.root
         if not base.exists():
             return []
-        return sorted(str(p.relative_to(self.root).as_posix()) for p in base.rglob("*")
+        return sorted(p.relative_to(self.root).as_posix() for p in base.rglob("*")
                       if p.is_file() and not p.name.endswith(".part"))
 
     def check(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        if not self.root.is_dir():
-            raise StorageError(f"{self.root} is not a folder")
 
     def describe(self):
         return f"local folder {self.root}"
@@ -178,8 +167,7 @@ class S3Storage(Storage):
         self.client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
 
     def describe(self):
-        where = self.endpoint_url or "AWS"
-        return f"s3://{self.bucket}/{self.prefix} at {where}"
+        return f"s3://{self.bucket}/{self.prefix} at {self.endpoint_url or 'AWS'}"
 
 
 def _not_found(error):
@@ -191,10 +179,9 @@ def storage_from_settings(settings):
     if settings.storage_backend == "none":
         return NoStorage()
     if settings.storage_backend == "s3":
-        env = settings.get
         return S3Storage(
             settings.s3_bucket, settings.s3_prefix, endpoint_url=settings.s3_endpoint_url, region=settings.s3_region,
-            access_key=settings.s3_access_key_id or env("AWS_ACCESS_KEY_ID"),
-            secret_key=settings.s3_secret_access_key or env("AWS_SECRET_ACCESS_KEY"),
+            access_key=settings.s3_access_key_id or settings.get("AWS_ACCESS_KEY_ID"),
+            secret_key=settings.s3_secret_access_key or settings.get("AWS_SECRET_ACCESS_KEY"),
         )
     return LocalStorage(settings.storage_path)

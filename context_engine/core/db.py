@@ -1,16 +1,14 @@
-"""Postgres connections. Works with any Postgres 13+: plain, Supabase (direct or through its pooler),
-Neon, RDS. Prepared statements are off so transaction-mode poolers (PgBouncer, Supavisor) work."""
+"""Postgres connections."""
 
 from __future__ import annotations
 
+import psycopg
+from psycopg.rows import dict_row, tuple_row
 
-def connect(url, autocommit=False, dict_rows=True, timeout=30):
-    import psycopg
-    from psycopg.rows import dict_row
 
+def connect(url, dict_rows=True):
     if not url:
         raise RuntimeError("No database is configured: set DATABASE_URL (or CONTEXT_DATABASE_URL)")
-    kwargs = {"autocommit": autocommit, "connect_timeout": timeout, "prepare_threshold": None}
-    if dict_rows:
-        kwargs["row_factory"] = dict_row
-    return psycopg.connect(url, **kwargs)
+    # Prepared statements break transaction-mode poolers (PgBouncer, Supavisor).
+    return psycopg.connect(url, connect_timeout=30, prepare_threshold=None,
+                           row_factory=dict_row if dict_rows else tuple_row)

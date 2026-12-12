@@ -1,16 +1,4 @@
-"""The model, embedder and reranker the engine uses.
-
-- Every model call goes to the Anthropic API (``ANTHROPIC_API_KEY``), at ``CONTEXT_MODEL`` (default
-  Claude Haiku 5.5) and ``CONTEXT_EFFORT`` (default high), streamed, with adaptive thinking. A forced
-  tool call skips thinking, so Graphiti's Anthropic client is adapted: the tool is offered (tool_choice
-  auto) and the system prompt asks for it, and its JSON-from-text fallback stays. A request the model
-  declines fails as ``Refused``; the event can be retried.
-- Embeddings come from Voyage AI (``VOYAGE_API_KEY``; the Anthropic API has none), default voyage-4 at
-  1024 dimensions. Every vector in the graph must come from the same model at the same size: changing
-  either means re-embedding the graph.
-- A pass-through reranker: Graphiti's default reranker calls OpenAI. The searches here merge results with
-  reciprocal rank fusion and do not need one.
-"""
+"""The model, embedder and reranker Graphiti and the connectors use."""
 
 from __future__ import annotations
 
@@ -18,13 +6,16 @@ import asyncio
 import json
 import logging
 
+import anthropic
+import httpx
+from graphiti_core import Graphiti
 from graphiti_core.cross_encoder.client import CrossEncoderClient
+from graphiti_core.driver.neo4j_driver import Neo4jDriver
 from graphiti_core.embedder.client import EmbedderClient
 from graphiti_core.llm_client.anthropic_client import AnthropicClient
-from graphiti_core.llm_client.config import ModelSize
+from graphiti_core.llm_client.config import LLMConfig, ModelSize
+from graphiti_core.llm_client.errors import RateLimitError, RefusalError
 
-# GRAPHITI_TELEMETRY_ENABLED defaults to false in context_engine/__init__.py, which Python runs before
-# this module (and so before graphiti_core) is imported.
 from ..settings import Settings, get_settings
 
 EMBED_CONCURRENCY = 8
@@ -37,18 +28,14 @@ class Refused(RuntimeError):
     """The model declined the request."""
 
 
-def anthropic_client(settings: Settings | None = None):
-    from anthropic import AsyncAnthropic
-
-    settings = settings or get_settings()
+def anthropic_client(settings: Settings):
     if not settings.anthropic_api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
-    return AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=4)
+    return anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=4)
 
 
-async def complete(client, max_tokens, settings: Settings | None = None, **request):
-    """One request at the engine's model and effort, streamed. Returns the final message."""
-    settings = settings or get_settings()
+async def complete(client, max_tokens, settings: Settings, **request):
+    """One streamed request at the configured model and effort. Returns the final message."""
     async with client.beta.messages.stream(
         model=settings.model, max_tokens=max_tokens + THINKING_ROOM,
         thinking={"type": "adaptive"}, output_config={"effort": settings.effort}, **request,
@@ -63,8 +50,7 @@ async def complete(client, max_tokens, settings: Settings | None = None, **reque
 
 
 async def write(system, prompt, max_tokens=1200, settings: Settings | None = None, client=None):
-    """One plain model call. Returns (text, input tokens, output tokens). `max_tokens` bounds the
-    written answer; thinking gets its own room on top."""
+    """Returns (text, input tokens, output tokens). `max_tokens` bounds the answer, not the thinking."""
     settings = settings or get_settings()
     message = await complete(client or anthropic_client(settings), max_tokens, settings, system=system,
                              messages=[{"role": "user", "content": prompt}])
@@ -73,10 +59,10 @@ async def write(system, prompt, max_tokens=1200, settings: Settings | None = Non
 
 
 class VoyageEmbedder(EmbedderClient):
-    """Voyage AI embeddings over its HTTP API.
+    """Voyage AI embeddings. The Anthropic API has none."""
 
-    Graphiti embeds names and facts on the way in and the question on every search through the same
-    `create`, so no input_type is sent: the same text always gets the same vector."""
+    # No input_type is sent: Graphiti stores and searches through the same create(), and the same text
+    # must get the same vector.
 
     URL = "https://api.voyageai.com/v1/embeddings"
     MAX_CHARS = 30000                  # per text, well inside voyage-4's 32k-token context
@@ -99,7 +85,6 @@ class VoyageEmbedder(EmbedderClient):
 
     @classmethod
     def batches(cls, texts):
-        """Splits texts into requests within the API's limits, keeping their order."""
         batch, size = [], 0
         for text in texts:
             if batch and (len(batch) >= cls.BATCH_TEXTS or size + len(text) > cls.BATCH_CHARS):
@@ -111,8 +96,6 @@ class VoyageEmbedder(EmbedderClient):
             yield batch
 
     async def _request(self, texts):
-        import httpx
-
         if self._http is None:
             self._http = httpx.AsyncClient(timeout=60)
         body = {"input": texts, "model": self.model, "output_dimension": self.dimensions, "truncation": True}
@@ -143,7 +126,7 @@ class VoyageEmbedder(EmbedderClient):
 
 
 class PassThroughReranker(CrossEncoderClient):
-    """Keeps the order it is given."""
+    """Keeps the order it is given. Graphiti's default reranker calls OpenAI."""
 
     async def rank(self, query, passages):
         count = len(passages)
@@ -151,15 +134,12 @@ class PassThroughReranker(CrossEncoderClient):
 
 
 class GraphClient(AnthropicClient):
-    """Graphiti's Anthropic client for the engine's model: no temperature, thinking on (so no forced tool
-    call), the engine's effort."""
+    """Graphiti's Anthropic client with thinking on. A forced tool call would skip thinking, so the tool is
+    offered and the prompt asks for it."""
 
     engine_settings: Settings | None = None
 
     async def _generate_response(self, messages, response_model=None, max_tokens=None, model_size=ModelSize.medium):
-        import anthropic
-        from graphiti_core.llm_client.errors import RateLimitError, RefusalError
-
         tools, tool_choice = self._create_tool(response_model)
         system = (f"{messages[0].content}\n\nGive your answer by calling the {tool_choice['name']} tool exactly once, "
                   "with every required field.")
@@ -173,8 +153,7 @@ class GraphClient(AnthropicClient):
             raise RateLimitError(f"Rate limit exceeded: {error}") from error
         except Refused as error:
             raise RefusalError(str(error)) from error
-        usage = result.usage
-        input_tokens, output_tokens = (usage.input_tokens or 0, usage.output_tokens or 0) if usage else (0, 0)
+        input_tokens, output_tokens = result.usage.input_tokens, result.usage.output_tokens
         for block in result.content:
             if block.type == "tool_use":
                 arguments = block.input if isinstance(block.input, dict) else json.loads(str(block.input))
@@ -185,10 +164,7 @@ class GraphClient(AnthropicClient):
         raise ValueError(f"Could not extract structured data from the model's reply: {result.content}")
 
 
-def graph_llm(settings: Settings | None = None):
-    from graphiti_core.llm_client.config import LLMConfig
-
-    settings = settings or get_settings()
+def graph_llm(settings: Settings):
     client = GraphClient(
         config=LLMConfig(model=settings.model, small_model=settings.model, max_tokens=16384),
         client=anthropic_client(settings),
@@ -197,17 +173,12 @@ def graph_llm(settings: Settings | None = None):
     return client
 
 
-def embedder(settings: Settings | None = None):
-    settings = settings or get_settings()
+def embedder(settings: Settings):
     return VoyageEmbedder(settings.embedding_model, settings.embedding_dimensions, settings.voyage_api_key)
 
 
-def make_graphiti(settings: Settings | None = None):
-    from graphiti_core import Graphiti
-    from graphiti_core.driver.neo4j_driver import Neo4jDriver
-
-    settings = settings or get_settings()
-    # Neo4j warns about every property a query names that no record has yet; on a young graph that is noise.
+def make_graphiti(settings: Settings):
+    # Neo4j warns about every property no record has yet, which is most of them on a new graph.
     logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
     uri, user, password, database = settings.neo4j()
     return Graphiti(
@@ -215,5 +186,5 @@ def make_graphiti(settings: Settings | None = None):
         llm_client=graph_llm(settings),
         embedder=embedder(settings),
         cross_encoder=PassThroughReranker(),
-        max_coroutines=6,  # a handful of parallel calls per event keeps within the API's rate limits
+        max_coroutines=6,  # keeps one event within the API's rate limits
     )

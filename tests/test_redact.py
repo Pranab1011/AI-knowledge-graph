@@ -1,4 +1,4 @@
-from context_engine.core.redact import AMOUNT_MASK, MASK, clean, env_values, mask_amounts, redact
+from context_engine.core.redact import AMOUNT_MASK, MASK, mask_amounts, redact
 
 
 def test_keys_and_tokens_are_masked():
@@ -22,12 +22,6 @@ def test_git_hashes_and_ordinary_words_stay():
     assert redact(text) == text
 
 
-def test_known_values_and_env_files():
-    known = env_values("A=short\nSECRET_THING=averylongvalue99\n# B=commentedoutvalue\n")
-    assert known == {"averylongvalue99"}
-    assert redact("it was averylongvalue99 here", known) == f"it was {MASK} here"
-
-
 def test_amounts_and_percentages_are_masked_dates_and_counts_kept():
     text = "Agreed $2,500/month, €40 extra, 3,000 EUR setup, ₹75,000, 12% off; 14 people on 2026-03-02"
     out = mask_amounts(text)
@@ -35,11 +29,3 @@ def test_amounts_and_percentages_are_masked_dates_and_counts_kept():
         assert figure not in out
     assert "14 people on 2026-03-02" in out
     assert out.count(AMOUNT_MASK) == 5
-
-
-def test_clean_walks_structures():
-    value = {"summary": "set TOKEN=abcdefgh123 and charged $300", "items": ["ok", "sk-ant-abcdefghijklmnopqrst"], "n": 3}
-    out = clean(value, amounts=True)
-    assert "abcdefgh123" not in out["summary"] and "$300" not in out["summary"]
-    assert out["items"][0] == "ok" and MASK in out["items"][1] and out["n"] == 3
-    assert "$300" in clean(value)["summary"]

@@ -1,5 +1,3 @@
-"""The rules memory applies on top of Graphiti: two searches merged, ageing, sources, UTC dates."""
-
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -24,8 +22,8 @@ class FakeStore:
                         "reference_time": NOW - timedelta(days=40), "source": None, "source_description": "note"}}
 
 
-def memory():
-    return Memory(FakeStore(), graphiti=object(), profile=load_profile("default"), settings=make_settings())
+def memory(**env):
+    return Memory(FakeStore(), load_profile("default"), make_settings(**env))
 
 
 def test_current_first_history_added_without_duplicates():
@@ -47,9 +45,8 @@ def test_old_volatile_facts_ask_for_a_live_check_old_lessons_do_not():
 
 
 def test_stale_age_is_a_setting():
-    m = Memory(FakeStore(), graphiti=object(), profile=load_profile("default"),
-               settings=make_settings(CONTEXT_STALE_AFTER_DAYS="30"))
-    assert m.present([edge("s", "NEXT_STEP", "x", 20)], [], NOW)[0]["check_live"] is False
+    facts = memory(CONTEXT_STALE_AFTER_DAYS="30").present([edge("s", "NEXT_STEP", "x", 20)], [], NOW)
+    assert facts[0]["check_live"] is False
 
 
 def test_sources_carry_who_and_when():
