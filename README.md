@@ -1,130 +1,208 @@
-# AI Knowledge Graph
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/mark-dark.svg">
+    <img src="docs/images/mark-light.svg" alt="" width="36" align="top">
+  </picture>
+  AI Knowledge Graph
+</h1>
 
-A memory layer for AI tools. It keeps what happened, why, who was involved and where to look, as a
-temporal knowledge graph ([Graphiti](https://github.com/getzep/graphiti) on Neo4j) with every source
-event kept in Postgres, and serves it to any MCP client (Claude Code, Cursor, Codex, ...) as a remote
-MCP server with `recall`, `remember` and `correct`. Optional connectors feed it from other sources on a
-schedule.
+[![CI](https://github.com/Pranab1011/AI-knowledge-graph/actions/workflows/ci.yml/badge.svg)](https://github.com/Pranab1011/AI-knowledge-graph/actions/workflows/ci.yml)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![Neo4j 5](https://img.shields.io/badge/Neo4j-5-4581C3?logo=neo4j&logoColor=white)
+![PostgreSQL 13+](https://img.shields.io/badge/PostgreSQL-13+-4169E1?logo=postgresql&logoColor=white)
+![MCP server](https://img.shields.io/badge/MCP-server-1f2328?logo=modelcontextprotocol&logoColor=white)
+[![Apache 2.0](https://img.shields.io/badge/licence-Apache_2.0-1a7f64)](LICENSE)
 
-> Status: early. The core, the roles and the connector framework are here; real connectors (email,
-> meetings, social) come next.
+A shared memory for your AI tools. Tell Claude Code something today, and Cursor or a teammate's
+assistant can recall it next month, with who said it, when, and whether it is still true.
+
+It runs on your own machine or server and works with any tool that speaks
+[MCP](https://modelcontextprotocol.io).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img src="docs/images/architecture-light.svg" alt="AI tools talk over MCP to the serve role. Notes are saved in Postgres, the worker turns them into facts in Neo4j using Claude and Voyage AI, and recall reads them back. Optional connectors feed Postgres through the jobs role.">
+</picture>
+
+> **Status: early.** The memory server and the connector framework are here. Connectors for email,
+> meetings and social accounts are not built yet.
+
+## Install
+
+You need [Docker](https://docs.docker.com/get-docker/), an
+[Anthropic API key](https://platform.claude.com/settings/keys) and a
+[Voyage AI API key](https://docs.voyageai.com/docs/api-key-and-installation). Docker starts Postgres and Neo4j for you.
+
+**1. Get the code and create your settings file.**
+
+```bash
+git clone https://github.com/Pranab1011/AI-knowledge-graph.git
+cd AI-knowledge-graph
+cp .env.example .env
+```
+
+**2. Open `.env` and fill in `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY`.** The rest can stay as it is.
+
+**3. Start it.** The first start takes a few minutes to download and build.
+
+```bash
+docker compose up -d
+```
+
+**4. Create your token.** It is shown once, so copy it.
+
+```bash
+docker compose exec serve ai-knowledge-graph admin add-person ada "Ada Lovelace"
+```
+
+The server is now at `http://localhost:8080/mcp`. If something looks wrong, ask it what is missing:
+
+```bash
+docker compose exec serve ai-knowledge-graph doctor
+```
+
+## Connect your AI tool
+
+Replace `YOUR_TOKEN` with the token from step 4.
+
+**Claude Code**
+
+```bash
+claude mcp add --scope user --transport http memory http://localhost:8080/mcp \
+  --header "Authorization: Bearer YOUR_TOKEN"
+```
+
+**Cursor**, in `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "memory": {
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+**Codex**, in `~/.codex/config.toml`, with the token in the `MEMORY_TOKEN` environment variable:
+
+```toml
+[mcp_servers.memory]
+url = "http://localhost:8080/mcp"
+bearer_token_env_var = "MEMORY_TOKEN"
+```
+
+Then try it. Say "Remember that Harbor Books prefers email to phone calls", wait a minute or two, and ask
+"How does Harbor Books like to be contacted?" in a new chat.
 
 ## How it works
 
+The numbers match the picture above.
+
+1. **An assistant saves a note** with `remember`. Keys and passwords are masked, and the note is stored
+   in Postgres under the name of the person whose token was used.
+2. **The worker turns notes into facts**, one at a time and in date order. Claude reads the note and
+   picks out people, organizations, decisions and how they relate. Voyage AI makes the facts searchable
+   by meaning. [Graphiti](https://github.com/getzep/graphiti) writes them to Neo4j and works out which
+   older facts they contradict.
+3. **An assistant asks** with `recall`, and gets what is true now, what used to be true, and where each
+   fact came from.
+4. **Connectors save notes too**, without anyone asking, by reading other sources on a schedule.
+
+### Facts have dates
+
+When something changes, the old fact is not overwritten. It gets an end date, so you can still ask what
+was true before.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/fact-dark.svg">
+  <img src="docs/images/fact-light.svg" alt="Ada says in January that Harbor Books prefers phone calls. Grace says in March that they asked for email. Memory keeps both: phone calls until 3 March, and email from then on.">
+</picture>
+
+This is what `recall` returns for that example, with the long lines wrapped:
+
 ```
-AI tools ──MCP──▶ serve ──remember──▶ Postgres (episodes: the queue and the record)
-                    │                       │
-                    └──recall──▶ Neo4j ◀── worker (one event at a time, oldest first, via Graphiti)
-connectors ──▶ jobs ──fetch / to_events──▶ Postgres        raw files ──▶ storage (folder or S3)
-```
+## True now
+- [8c21] Harbor Books prefers email
+  (PREFERS; true from 2026-03-03, recorded 2026-03-03)
+  · source: note by grace on 2026-03-03 [event 41]
 
-- **Facts have dates.** Each fact records when it became true and, once contradicted, when it stopped.
-  `recall` runs two searches, what is true now and all of history, and shows each fact with its source
-  event, author and dates. Nothing is deleted; `correct` retires or restores a fact with a note.
-- **Facts age by kind.** Durable ones (lessons, preferences, decisions) never rank down for age;
-  volatile ones (status, next steps, owners) are flagged "check live" once older than 14 days.
-- **Profiles decide what memory may contain**: entity and relation types, the model's extraction
-  instructions, ageing rules, whether money amounts are masked, and optional scorecard measures. A
-  neutral `default` and a fuller `examples/agency` are built in; yours can live in a YAML file or in
-  your own Python package (`CONTEXT_PROFILE=my_package.profiles:PROFILE`).
-- **Secrets never reach the model or memory**: every event and every model prompt from a connector is
-  redacted in code first.
-
-## Quick start (local)
-
-Python 3.10+, a Postgres 13+ and a Neo4j 5.
-
-```bash
-pip install -e ".[s3]"
-cp .env.example .env            # fill in DATABASE_URL, NEO4J_*, ANTHROPIC_API_KEY, VOYAGE_API_KEY
-ai-knowledge-graph doctor       # what is set, missing and reachable
-ai-knowledge-graph migrate      # creates the schema (default: context)
-ai-knowledge-graph admin add-person ada "Ada Lovelace"   # prints Ada's token once
-ai-knowledge-graph serve --with-worker                   # http://localhost:8080/mcp
-```
-
-Connect a client with the token, for example Claude Code's `.mcp.json`:
-
-```json
-{"mcpServers": {"memory": {"type": "http", "url": "http://localhost:8080/mcp",
-  "headers": {"Authorization": "Bearer ${CONTEXT_TOKEN}"}}}}
+## Older or retired
+- [5f07] Harbor Books prefers phone calls
+  (PREFERS; true from 2026-01-12, until 2026-03-03, recorded 2026-01-12)
+  · source: note by ada on 2026-01-12 [event 12]
 ```
 
-## Roles
+If a fact is wrong, `correct` retires it with a note saying why. Nothing is deleted. Facts that go out of
+date quickly, such as a status or a next step, are marked "check live data" after 14 days.
 
-One package and one Docker image; the command picks the role.
+### What it remembers is up to you
 
-| Command | Role | Health |
-| --- | --- | --- |
-| `ai-knowledge-graph serve [--with-worker]` | MCP server at `/mcp`; every request but `/health` needs a personal token | `GET /health`, and the heartbeat file |
-| `ai-knowledge-graph worker` | Moves saved events into the graph, one at a time, oldest first; retries a failed event 3 times, then leaves it `failed` | heartbeat file |
-| `ai-knowledge-graph jobs` | Built-in scheduler: each enabled connector on its own cron (UTC) | heartbeat file |
-| `ai-knowledge-graph jobs --once [--only a,b]` | One pass of every enabled connector, for Railway cron or any outside scheduler; exits non-zero only if all failed | exit code |
-| `ai-knowledge-graph migrate [--grant-to ROLE]` | Creates or updates the schema | exit code |
-| `ai-knowledge-graph doctor [--offline] [--json]` | Settings, connectivity, connectors, roles | exit code |
-| `ai-knowledge-graph health [ROLE...]` | The container health check: every role started here beat in the last 2 minutes | exit code |
+A profile lists the kinds of things and relationships to look for, and the instructions Claude follows.
+The [default](ai_knowledge_graph/profiles/default.yaml) covers people, organizations, projects, decisions
+and topics. The [agency example](ai_knowledge_graph/profiles/examples/agency.yaml) is for a business with
+clients, and `CONTEXT_PROFILE=examples/agency` turns it on.
 
-Run them together (`serve --with-worker` plus `jobs`) or as separate services, in containers or not.
+To write your own, copy one to `ai_knowledge_graph/profiles/mine.yaml`, set `CONTEXT_PROFILE=mine`, and
+rebuild with `docker compose up -d --build`.
 
-```bash
-docker build -t ai-knowledge-graph .
-docker run --env-file .env ai-knowledge-graph migrate
-docker run --env-file .env -p 8080:8080 ai-knowledge-graph serve
-docker run --env-file .env -v engine-data:/data ai-knowledge-graph worker
-docker run --env-file .env -v engine-data:/data ai-knowledge-graph jobs
-```
+## Everyday commands
 
-## Databases
+With Docker, put `docker compose exec serve` in front of each `ai-knowledge-graph` command.
 
-- **Postgres**: any Postgres 13+ (plain, Supabase, Neon, RDS) through `DATABASE_URL`. Everything lives
-  in one schema (`CONTEXT_DB_SCHEMA`, default `context`), and `migrate` needs rights on that schema only:
-  if a DBA creates it (`CREATE SCHEMA context AUTHORIZATION engine`), the engine's login needs no other
-  privilege. Row-level security is turned on for every table, and on Supabase the public API roles are
-  kept out. `--grant-to ROLE` lets a separate, existing login read and write (never delete). Use a direct
-  or session-mode connection: connector runs hold an advisory lock.
-- **Neo4j 5**: a container or AuraDB (`neo4j+s://<id>.databases.neo4j.io`; the database name is taken from
-  the instance id).
+| To | Run |
+| --- | --- |
+| Give a teammate a token | `ai-knowledge-graph admin add-person grace "Grace Hopper"` |
+| Keep a client or project separate | `ai-knowledge-graph admin add-group harbor-books "Harbor Books"` |
+| See the queue and what it has cost | `ai-knowledge-graph admin status` |
+| Retry notes that failed | `ai-knowledge-graph admin retry-failed` |
+| Check settings and connections | `ai-knowledge-graph doctor` |
+| Browse the graph | open <http://localhost:7474>, user `neo4j`, password from `.env` |
+| Update to the latest version | `git pull && docker compose up -d --build` |
+| Stop, keeping the data | `docker compose down` |
 
-## Storage
-
-Connectors keep raw files (a transcript, a thread as fetched) in `STORAGE_BACKEND=local` (a folder;
-mount a volume at `/data` in the container), `s3` (AWS S3, MinIO, Cloudflare R2, Supabase Storage's S3
-endpoint: `S3_BUCKET`, `S3_ENDPOINT_URL`, keys) or `none`.
-
-## Settings
-
-From the environment, then `.env` (never overriding what is set). With a Doppler service token in the
-real environment (`DOPPLER_TOKEN`, or the variable `CONTEXT_DOPPLER_TOKEN_VAR` names), its secrets are
-fetched once at start and laid over the environment; if Doppler is down, what is set stands. Every
-setting is listed in [`.env.example`](.env.example).
-
-Graphiti's anonymous telemetry is off unless you set `GRAPHITI_TELEMETRY_ENABLED=true`.
+Docker Compose accepts connections from your own machine only. To share the server with a team, put it
+behind a reverse proxy with HTTPS.
 
 ## Connectors
 
-Every connector is optional and off until enabled in `connectors.yaml` (see
-[`connectors.example.yaml`](connectors.example.yaml)) or by `CONNECTORS=a,b`. A disabled connector is
-never imported and its settings are never required. Built in so far: `dummy`, which makes numbered notes
-to show the plumbing working:
+Connectors are off until you turn them on. The only one so far is `dummy`, which writes a few numbered
+notes to show that everything is connected. To try it, set `CONNECTORS=dummy` in `.env` and run:
 
 ```bash
-CONNECTORS=dummy ai-knowledge-graph doctor
-CONNECTORS=dummy ai-knowledge-graph jobs --once
+docker compose --profile connectors up -d
 ```
 
-Spending is capped per UTC day: `CONTEXT_DAILY_USD` for all connectors' own model calls,
-`daily_usd` per connector in `connectors.yaml`, and optionally `CONTEXT_WORKER_DAILY_USD` for graph
-extraction. Writing a connector, including one in a separate package: [docs/connectors.md](docs/connectors.md).
+To read from a source of your own, see [Writing a connector](docs/connectors.md).
 
-## Tests
+## Run it without Docker
+
+You need Python 3.10 or later, Postgres 13 or later and Neo4j 5. Fill in the database addresses in `.env`
+as well as the two keys.
 
 ```bash
-pytest                                                                  # offline
-CONTEXT_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres pytest   # also a real Postgres
+pip install .
+ai-knowledge-graph migrate
+ai-knowledge-graph admin add-person ada "Ada Lovelace"
+ai-knowledge-graph serve --with-worker
 ```
 
-The second form creates and drops its own database and roles on that server. Never point it at production.
+For a hosted Postgres or Neo4j, separate services, file storage and spending limits, see
+[Configuration](docs/configuration.md).
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+ruff check .
+pytest
+```
+
+The tests need no keys or databases. Set `CONTEXT_TEST_ADMIN_URL` to a Postgres server to run the database
+tests too. They create and drop their own databases and roles, so never use a production server.
 
 ## Licence
 
-Apache 2.0. See [LICENSE](LICENSE).
+[Apache 2.0](LICENSE). Product names and logos belong to their owners, and using them here does not imply
+endorsement.
