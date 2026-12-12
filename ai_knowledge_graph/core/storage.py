@@ -120,7 +120,7 @@ class S3Storage(Storage):
             try:
                 import boto3
             except ImportError:
-                raise StorageError("S3 storage needs boto3: pip install 'context-engine[s3]'") from None
+                raise StorageError("S3 storage needs boto3: pip install 'ai-knowledge-graph[s3]'") from None
             client = boto3.client("s3", endpoint_url=endpoint_url or None, region_name=region or None,
                                   aws_access_key_id=access_key or None, aws_secret_access_key=secret_key or None)
         self.client = client

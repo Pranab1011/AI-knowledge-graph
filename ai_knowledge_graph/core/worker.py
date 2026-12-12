@@ -14,7 +14,7 @@ from .memory import Memory
 from .profile import get_profile
 from .store import GRAPH_SOURCE, Store
 
-log = logging.getLogger("context_engine.worker")
+log = logging.getLogger("ai_knowledge_graph.worker")
 IDLE_SECONDS = 5
 BUDGET_WAIT_SECONDS = 300
 

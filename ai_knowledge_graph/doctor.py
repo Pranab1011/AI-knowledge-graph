@@ -1,4 +1,4 @@
-"""``context-engine doctor``: what is configured, what is missing, and whether each part can be reached.
+"""``ai-knowledge-graph doctor``: what is configured, what is missing, and whether each part can be reached.
 
 It never prints a secret, and never imports a disabled connector.
 """
@@ -125,7 +125,7 @@ class Doctor:
     def _database(self):
         missing = pending(self.settings.database_url, self.settings.db_schema, self._migrations())
         if missing:
-            return "warn", f"reachable; run `context-engine migrate` ({len(missing)} migrations to apply)"
+            return "warn", f"reachable; run `ai-knowledge-graph migrate` ({len(missing)} migrations to apply)"
         self.database_ok = True
         return "ok", "reachable, schema up to date"
 

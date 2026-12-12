@@ -22,7 +22,7 @@ from ..settings import GROUP_KEY
 from .base import Event, FetchResult, RetryableError
 from .config import resolve_settings
 
-log = logging.getLogger("context_engine.connectors")
+log = logging.getLogger("ai_knowledge_graph.connectors")
 _KIND = re.compile(r"^[a-z][a-z0-9_]*$")
 RETRY_STATUSES = (408, 425, 429, 500, 502, 503, 504)
 
@@ -65,7 +65,7 @@ class Context:
         self.profile = profile
         self._writer = writer
         self.now = datetime.now(timezone.utc)
-        self.log = logging.getLogger(f"context_engine.connectors.{connector}")
+        self.log = logging.getLogger(f"ai_knowledge_graph.connectors.{connector}")
 
     def setting(self, name, default=None):
         value = self.values.get(name)

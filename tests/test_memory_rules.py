@@ -4,8 +4,8 @@ from zoneinfo import ZoneInfo
 
 from conftest import make_settings
 
-from context_engine.core.memory import Memory, _utc
-from context_engine.core.profile import load_profile
+from ai_knowledge_graph.core.memory import Memory, _utc
+from ai_knowledge_graph.core.profile import load_profile
 
 NOW = datetime(2026, 3, 2, tzinfo=timezone.utc)
 

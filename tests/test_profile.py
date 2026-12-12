@@ -3,7 +3,7 @@ import types
 
 import pytest
 
-from context_engine.core.profile import Profile, ProfileError, builtin_profiles, from_dict, load_profile
+from ai_knowledge_graph.core.profile import Profile, ProfileError, builtin_profiles, from_dict, load_profile
 
 
 def test_default_profile_is_neutral():

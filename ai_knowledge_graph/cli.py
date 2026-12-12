@@ -1,4 +1,4 @@
-"""The ``context-engine`` command. Every role runs from it."""
+"""The ``ai-knowledge-graph`` command. Every role runs from it."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import logging
 from . import settings as settings_module
 from .core import admin
 
-log = logging.getLogger("context_engine")
+log = logging.getLogger("ai_knowledge_graph")
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="context-engine", description="A memory layer for AI tools.")
+    parser = argparse.ArgumentParser(prog="ai-knowledge-graph", description="A memory layer for AI tools.")
     parser.add_argument("--log-level", default="INFO")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("serve", help="run the MCP server")

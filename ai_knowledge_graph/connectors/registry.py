@@ -1,6 +1,6 @@
 """Which connectors exist. One is imported only when it is enabled.
 
-Other packages add theirs under the ``context_engine.connectors`` entry-point group.
+Other packages add theirs under the ``ai_knowledge_graph.connectors`` entry-point group.
 """
 
 from __future__ import annotations
@@ -11,9 +11,9 @@ from importlib.metadata import entry_points
 
 from .base import Connector
 
-GROUP = "context_engine.connectors"
+GROUP = "ai_knowledge_graph.connectors"
 BUILTIN = {
-    "dummy": "context_engine.connectors.dummy:DummyConnector",
+    "dummy": "ai_knowledge_graph.connectors.dummy:DummyConnector",
 }
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 

@@ -3,7 +3,7 @@ import os
 import pytest
 from conftest import make_settings
 
-from context_engine import settings as s
+from ai_knowledge_graph import settings as s
 
 
 def test_defaults_are_neutral_and_telemetry_is_off():

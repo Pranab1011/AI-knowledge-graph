@@ -3,7 +3,7 @@ import io
 import pytest
 from conftest import make_settings
 
-from context_engine.core.storage import (
+from ai_knowledge_graph.core.storage import (
     LocalStorage,
     NoStorage,
     S3Storage,

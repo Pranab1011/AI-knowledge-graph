@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-log = logging.getLogger("context_engine.settings")
+log = logging.getLogger("ai_knowledge_graph.settings")
 
 DOPPLER_URL = "https://api.doppler.com/v3/configs/config/secrets/download"
 SQL_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
@@ -134,7 +134,7 @@ class Settings:
     worker_daily_usd: float | None = None     # None: no cap
     port: int = 8080
     serve_with_worker: bool = False
-    health_dir: str = "/tmp/context-engine"
+    health_dir: str = "/tmp/ai-knowledge-graph"
     environ: dict = field(default_factory=dict, repr=False)
 
     @classmethod

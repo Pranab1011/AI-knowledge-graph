@@ -1,4 +1,4 @@
-# context-engine
+# AI Knowledge Graph
 
 A memory layer for AI tools. It keeps what happened, why, who was involved and where to look, as a
 temporal knowledge graph ([Graphiti](https://github.com/getzep/graphiti) on Neo4j) with every source
@@ -37,10 +37,10 @@ Python 3.10+, a Postgres 13+ and a Neo4j 5.
 ```bash
 pip install -e ".[s3]"
 cp .env.example .env            # fill in DATABASE_URL, NEO4J_*, ANTHROPIC_API_KEY, VOYAGE_API_KEY
-context-engine doctor           # what is set, missing and reachable
-context-engine migrate          # creates the schema (default: context)
-context-engine admin add-person ada "Ada Lovelace"   # prints Ada's token once
-context-engine serve --with-worker                   # http://localhost:8080/mcp
+ai-knowledge-graph doctor       # what is set, missing and reachable
+ai-knowledge-graph migrate      # creates the schema (default: context)
+ai-knowledge-graph admin add-person ada "Ada Lovelace"   # prints Ada's token once
+ai-knowledge-graph serve --with-worker                   # http://localhost:8080/mcp
 ```
 
 Connect a client with the token, for example Claude Code's `.mcp.json`:
@@ -56,22 +56,22 @@ One package and one Docker image; the command picks the role.
 
 | Command | Role | Health |
 | --- | --- | --- |
-| `context-engine serve [--with-worker]` | MCP server at `/mcp`; every request but `/health` needs a personal token | `GET /health`, and the heartbeat file |
-| `context-engine worker` | Moves saved events into the graph, one at a time, oldest first; retries a failed event 3 times, then leaves it `failed` | heartbeat file |
-| `context-engine jobs` | Built-in scheduler: each enabled connector on its own cron (UTC) | heartbeat file |
-| `context-engine jobs --once [--only a,b]` | One pass of every enabled connector, for Railway cron or any outside scheduler; exits non-zero only if all failed | exit code |
-| `context-engine migrate [--grant-to ROLE]` | Creates or updates the schema | exit code |
-| `context-engine doctor [--offline] [--json]` | Settings, connectivity, connectors, roles | exit code |
-| `context-engine health [ROLE...]` | The container health check: every role started here beat in the last 2 minutes | exit code |
+| `ai-knowledge-graph serve [--with-worker]` | MCP server at `/mcp`; every request but `/health` needs a personal token | `GET /health`, and the heartbeat file |
+| `ai-knowledge-graph worker` | Moves saved events into the graph, one at a time, oldest first; retries a failed event 3 times, then leaves it `failed` | heartbeat file |
+| `ai-knowledge-graph jobs` | Built-in scheduler: each enabled connector on its own cron (UTC) | heartbeat file |
+| `ai-knowledge-graph jobs --once [--only a,b]` | One pass of every enabled connector, for Railway cron or any outside scheduler; exits non-zero only if all failed | exit code |
+| `ai-knowledge-graph migrate [--grant-to ROLE]` | Creates or updates the schema | exit code |
+| `ai-knowledge-graph doctor [--offline] [--json]` | Settings, connectivity, connectors, roles | exit code |
+| `ai-knowledge-graph health [ROLE...]` | The container health check: every role started here beat in the last 2 minutes | exit code |
 
 Run them together (`serve --with-worker` plus `jobs`) or as separate services, in containers or not.
 
 ```bash
-docker build -t context-engine .
-docker run --env-file .env context-engine migrate
-docker run --env-file .env -p 8080:8080 context-engine serve
-docker run --env-file .env -v engine-data:/data context-engine worker
-docker run --env-file .env -v engine-data:/data context-engine jobs
+docker build -t ai-knowledge-graph .
+docker run --env-file .env ai-knowledge-graph migrate
+docker run --env-file .env -p 8080:8080 ai-knowledge-graph serve
+docker run --env-file .env -v engine-data:/data ai-knowledge-graph worker
+docker run --env-file .env -v engine-data:/data ai-knowledge-graph jobs
 ```
 
 ## Databases
@@ -108,8 +108,8 @@ never imported and its settings are never required. Built in so far: `dummy`, wh
 to show the plumbing working:
 
 ```bash
-CONNECTORS=dummy context-engine doctor
-CONNECTORS=dummy context-engine jobs --once
+CONNECTORS=dummy ai-knowledge-graph doctor
+CONNECTORS=dummy ai-knowledge-graph jobs --once
 ```
 
 Spending is capped per UTC day: `CONTEXT_DAILY_USD` for all connectors' own model calls,

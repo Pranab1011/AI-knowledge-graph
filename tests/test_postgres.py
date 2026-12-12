@@ -16,12 +16,12 @@ import psycopg
 import pytest
 from conftest import ROOT, make_settings
 
-from context_engine.connectors import registry
-from context_engine.connectors.config import ConnectorOptions
-from context_engine.connectors.runner import run_connector
-from context_engine.core.storage import LocalStorage
-from context_engine.core.store import Store
-from context_engine.doctor import Doctor
+from ai_knowledge_graph.connectors import registry
+from ai_knowledge_graph.connectors.config import ConnectorOptions
+from ai_knowledge_graph.connectors.runner import run_connector
+from ai_knowledge_graph.core.storage import LocalStorage
+from ai_knowledge_graph.core.store import Store
+from ai_knowledge_graph.doctor import Doctor
 
 ADMIN = os.environ.get("CONTEXT_TEST_ADMIN_URL")
 pytestmark = pytest.mark.skipif(not ADMIN, reason="CONTEXT_TEST_ADMIN_URL not set")
@@ -56,7 +56,7 @@ def db():
     env = {**os.environ, "DATABASE_URL": owner_url, "CONTEXT_DB_SCHEMA": "memory", "PYTHONPATH": str(ROOT),
            "CONTEXT_ENV_FILE": "/nonexistent", "CONNECTORS": ""}
     for _ in range(2):  # safe to run twice
-        result = subprocess.run([sys.executable, "-m", "context_engine", "migrate", "--grant-to", app], env=env,
+        result = subprocess.run([sys.executable, "-m", "ai_knowledge_graph", "migrate", "--grant-to", app], env=env,
                                 capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
     assert "nothing to apply" in result.stdout

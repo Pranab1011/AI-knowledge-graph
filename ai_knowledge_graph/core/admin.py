@@ -1,4 +1,4 @@
-"""``context-engine admin``: people and their tokens, groups, the queue."""
+"""``ai-knowledge-graph admin``: people and their tokens, groups, the queue."""
 
 from __future__ import annotations
 

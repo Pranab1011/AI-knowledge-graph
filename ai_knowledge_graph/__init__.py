@@ -1,4 +1,4 @@
-"""context-engine: a memory layer for AI tools."""
+"""AI Knowledge Graph: a memory layer for AI tools."""
 
 import os
 

@@ -2,9 +2,9 @@ import asyncio
 
 from conftest import FakeStore, make_settings
 
-from context_engine.core import health, worker
-from context_engine.core.health import Heart, check
-from context_engine.core.worker import Worker
+from ai_knowledge_graph.core import health, worker
+from ai_knowledge_graph.core.health import Heart, check
+from ai_knowledge_graph.core.worker import Worker
 
 
 class Clock:

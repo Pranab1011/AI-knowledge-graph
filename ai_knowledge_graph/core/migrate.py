@@ -14,7 +14,7 @@ from pathlib import Path
 from ..settings import SQL_NAME
 from .db import connect
 
-log = logging.getLogger("context_engine.migrate")
+log = logging.getLogger("ai_knowledge_graph.migrate")
 CORE_MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
 
@@ -52,7 +52,7 @@ def migrate(url, schema, migrations, grant_to=None):
     applied = []
     with connect(url, dict_rows=False) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"context-engine-migrate:{schema}",))
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"ai-knowledge-graph-migrate:{schema}",))
         cur.execute("SELECT nspowner::regrole::text = current_user FROM pg_namespace WHERE nspname = %s", (schema,))
         row = cur.fetchone()
         if row is None:

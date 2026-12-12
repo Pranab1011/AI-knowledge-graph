@@ -13,7 +13,7 @@ import socket
 import time
 from pathlib import Path
 
-log = logging.getLogger("context_engine.health")
+log = logging.getLogger("ai_knowledge_graph.health")
 FILE_BEAT_SECONDS = 5
 DB_BEAT_SECONDS = 60
 STALE_SECONDS = 120        # older than this, the role is stuck or dead

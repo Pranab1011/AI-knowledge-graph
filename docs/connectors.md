@@ -1,11 +1,11 @@
 # Writing a connector
 
 A connector turns what is new in one outside source into memory events. It lives in this package
-(`context_engine/connectors/`) or in a package of your own, registered by entry point, so private
+(`ai_knowledge_graph/connectors/`) or in a package of your own, registered by entry point, so private
 connectors never need to be in this repository.
 
 ```python
-from context_engine.connectors import Auth, Connector, Event, FetchResult, RetryableError, Setting
+from ai_knowledge_graph.connectors import Auth, Connector, Event, FetchResult, RetryableError, Setting
 
 
 class NotesConnector(Connector):
@@ -61,8 +61,8 @@ What the runner guarantees:
 
 ```toml
 # your package's pyproject.toml
-[project.entry-points."context_engine.connectors"]
+[project.entry-points."ai_knowledge_graph.connectors"]
 notes = "my_company_connectors.notes:NotesConnector"
 ```
 
-Install it beside `context-engine`, enable `notes` in `connectors.yaml`, and run `context-engine doctor`.
+Install it beside `ai-knowledge-graph`, enable `notes` in `connectors.yaml`, and run `ai-knowledge-graph doctor`.

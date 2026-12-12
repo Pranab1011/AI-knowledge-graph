@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from context_engine.core.cron import Cron, CronError
+from ai_knowledge_graph.core.cron import Cron, CronError
 
 
 def at(text):

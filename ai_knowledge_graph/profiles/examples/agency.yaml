@@ -2,7 +2,7 @@
 # group, the team's own work goes to the default group, figures stay in the databases (amounts are
 # masked) and each client has a scorecard. The clients, tables and measures below are fictional.
 #
-#   CONTEXT_PROFILE=examples/agency CONTEXT_TEAM="Ada,Grace" context-engine serve
+#   CONTEXT_PROFILE=examples/agency CONTEXT_TEAM="Ada,Grace" ai-knowledge-graph serve
 name: agency
 description: A service business's memory of its clients, the people there, experiments and the work done for them.
 group_label: client

@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["GRAPHITI_TELEMETRY_ENABLED"] = "false"
 
-from context_engine import settings as settings_module  # noqa: E402
-from context_engine.core import profile as profile_module  # noqa: E402
+from ai_knowledge_graph import settings as settings_module  # noqa: E402
+from ai_knowledge_graph.core import profile as profile_module  # noqa: E402
 
 
 def make_settings(**env):

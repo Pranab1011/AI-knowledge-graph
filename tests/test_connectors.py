@@ -5,14 +5,22 @@ from datetime import datetime, timezone
 import pytest
 from conftest import FakeStore, make_settings
 
-import context_engine.jobs as jobs_module
-from context_engine.connectors import registry
-from context_engine.connectors.base import Auth, Connector, ConnectorError, Event, FetchResult, RetryableError, Setting
-from context_engine.connectors.config import ConnectorOptions, load_options, resolve_settings
-from context_engine.connectors.runner import run_connector, with_retries
-from context_engine.core.profile import load_profile
-from context_engine.core.storage import LocalStorage, NoStorage
-from context_engine.jobs import Jobs
+import ai_knowledge_graph.jobs as jobs_module
+from ai_knowledge_graph.connectors import registry
+from ai_knowledge_graph.connectors.base import (
+    Auth,
+    Connector,
+    ConnectorError,
+    Event,
+    FetchResult,
+    RetryableError,
+    Setting,
+)
+from ai_knowledge_graph.connectors.config import ConnectorOptions, load_options, resolve_settings
+from ai_knowledge_graph.connectors.runner import run_connector, with_retries
+from ai_knowledge_graph.core.profile import load_profile
+from ai_knowledge_graph.core.storage import LocalStorage, NoStorage
+from ai_knowledge_graph.jobs import Jobs
 
 
 async def no_sleep(_):

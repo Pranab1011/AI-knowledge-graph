@@ -1,4 +1,4 @@
-from context_engine.core.redact import AMOUNT_MASK, MASK, mask_amounts, redact
+from ai_knowledge_graph.core.redact import AMOUNT_MASK, MASK, mask_amounts, redact
 
 
 def test_keys_and_tokens_are_masked():

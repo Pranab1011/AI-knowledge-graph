@@ -27,7 +27,7 @@ from .core.redact import redact
 from .core.store import Store
 from .core.worker import Worker
 
-log = logging.getLogger("context_engine.server")
+log = logging.getLogger("ai_knowledge_graph.server")
 person_var = contextvars.ContextVar("person", default=None)
 PUBLIC_PATHS = ("/health",)
 
@@ -165,7 +165,7 @@ def _describe(profile):
 
 
 def build_mcp(profile):
-    mcp = FastMCP("context-engine", instructions=profile.server_instructions, host="0.0.0.0",
+    mcp = FastMCP("ai-knowledge-graph", instructions=profile.server_instructions, host="0.0.0.0",
                   stateless_http=True, json_response=True)
     descriptions = _describe(profile)
     for fn in (recall, remember, correct):

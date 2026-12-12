@@ -5,8 +5,8 @@ from unittest import mock
 import pytest
 from conftest import make_settings
 
-from context_engine.core import llm
-from context_engine.core.llm import VoyageEmbedder
+from ai_knowledge_graph.core import llm
+from ai_knowledge_graph.core.llm import VoyageEmbedder
 
 
 class Stream:

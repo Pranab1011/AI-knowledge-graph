@@ -5,8 +5,8 @@ import pytest
 from conftest import make_settings
 from starlette.testclient import TestClient
 
-from context_engine import server
-from context_engine.core.profile import load_profile
+from ai_knowledge_graph import server
+from ai_knowledge_graph.core.profile import load_profile
 
 PERSON = {"id": "ada", "name": "Ada"}
 

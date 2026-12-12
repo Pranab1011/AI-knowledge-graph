@@ -2,9 +2,9 @@ import json
 
 from conftest import make_settings
 
-from context_engine.connectors import registry
-from context_engine.connectors.base import Connector, Setting
-from context_engine.doctor import Doctor
+from ai_knowledge_graph.connectors import registry
+from ai_knowledge_graph.connectors.base import Connector, Setting
+from ai_knowledge_graph.doctor import Doctor
 
 
 def by_name(doctor, section):
@@ -63,6 +63,6 @@ def test_an_error_without_a_message_is_still_reported(monkeypatch):
     def times_out(*args):
         raise TimeoutError
 
-    monkeypatch.setattr("context_engine.doctor.pending", times_out)
+    monkeypatch.setattr("ai_knowledge_graph.doctor.pending", times_out)
     doctor = Doctor(make_settings(DATABASE_URL="postgresql://db.example.com/mem", STORAGE_BACKEND="none")).run()
     assert by_name(doctor, "reach")["database"].detail == "TimeoutError"

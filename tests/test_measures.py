@@ -1,7 +1,7 @@
 import pytest
 
-from context_engine.core.measures import MeasureError, parse_measure, parse_measures
-from context_engine.core.profile import load_profile
+from ai_knowledge_graph.core.measures import MeasureError, parse_measure, parse_measures
+from ai_knowledge_graph.core.profile import load_profile
 
 BASE = {"group": "harbor-books", "name": "paid_orders", "kind": "count", "better": "up", "reader": "warehouse",
         "table": "public.orders", "value": "count(*)"}

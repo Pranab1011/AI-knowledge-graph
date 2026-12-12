@@ -20,7 +20,7 @@ from .core.profile import get_profile
 from .core.storage import storage_from_settings
 from .core.store import Store
 
-log = logging.getLogger("context_engine.jobs")
+log = logging.getLogger("ai_knowledge_graph.jobs")
 TICK_SECONDS = 20
 
 

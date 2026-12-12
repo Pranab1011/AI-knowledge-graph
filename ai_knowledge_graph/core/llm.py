@@ -21,7 +21,7 @@ from ..settings import Settings, get_settings
 EMBED_CONCURRENCY = 8
 THINKING_ROOM = 32000          # added to every max_tokens: thinking counts against it
 
-log = logging.getLogger("context_engine.llm")
+log = logging.getLogger("ai_knowledge_graph.llm")
 
 
 class Refused(RuntimeError):
