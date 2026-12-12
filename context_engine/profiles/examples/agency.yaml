@@ -1,0 +1,124 @@
+# An example profile for a small service business that works for clients: each client is a memory
+# group, the team's own work goes to the default group, figures stay in the databases (amounts are
+# masked) and each client has a scorecard. The clients, tables and measures below are fictional.
+#
+#   CONTEXT_PROFILE=examples/agency CONTEXT_TEAM="Ada,Grace" context-engine serve
+name: agency
+description: A service business's memory of its clients, the people there, experiments and the work done for them.
+group_label: client
+mask_amounts: true
+
+entities:
+  Client: A business the team works for or is talking to.
+  Person: "A named person: someone at a client, on the team, or a partner."
+  Organisation: "A company or institution that is not itself a client: a platform, a supplier, an agency."
+  Experiment: Something tried to learn whether it works; its verdict, once known, is a fact about it.
+  Repo: A code repository or a named piece of software the team built or maintains.
+  Decision: A choice someone made about how to do something; the reason given is a fact about it.
+  Measure: Something a client's results are measured by, such as enquiries, paid orders or ad spend.
+
+relations:
+  WORKS_AT:
+    description: >-
+      The person is employed by, or is part of, the organisation or client. Team members work for the
+      team's own business, never at a client, however closely they work with one.
+    between: [[Person, Organisation], [Person, Client]]
+  DECIDES_FOR:
+    description: The person makes decisions for the client (owner, approver, budget holder).
+    between: [[Person, Client]]
+  CONTACT_FOR:
+    description: >-
+      The person is the client-side person the team deals with day to day. Never a team member: the
+      team member responsible for a client MANAGES_ACCOUNT instead.
+    between: [[Person, Client]]
+  MANAGES_ACCOUNT:
+    description: A team member is responsible for the client's account.
+    between: [[Person, Client]]
+  TESTED:
+    description: The experiment was run for, or by, the client.
+    between: [[Client, Experiment], [Experiment, Client]]
+  BUILT_FOR:
+    description: The repo or piece of software was built for the client.
+    between: [[Repo, Client]]
+  DECIDED:
+    description: The person made, or agreed, the decision.
+    between: [[Person, Decision]]
+
+extraction_instructions: |
+  This memory belongs to a small service business. It records what happened with each client, why,
+  and who was involved, so that a person or AI tool can pick up the work later.
+
+  The team: {team}. Relate a team member to a client with MANAGES_ACCOUNT, never WORKS_AT or
+  CONTACT_FOR. CONTACT_FOR is only for a person on the client's side, pointing from that person to
+  their client. Never relate an entity to itself.
+
+  Extract:
+  - people and their role, and which client or organisation they belong to;
+  - what a client wants (goals, the outcome they are paying for) and what is in the way;
+  - decisions, always with the reason given, and options that were considered and rejected;
+  - experiments: what was tried, for which client, and the verdict once known;
+  - lessons learned, preferences ("prefers phone calls to email") and constraints;
+  - what was built, in which repo, for which client;
+  - who is waiting on whom, the current status of a piece of work, and agreed next steps;
+  - how results moved, in words: a measure rising or falling, a target met or missed, a data feed
+    stopping. Keep the direction and the period, not the figure.
+
+  Do not extract:
+  - figures that live in a database: revenue, spend, lead counts, conversion rates, fees, prices,
+    contract values. Amounts already appear as "[amount: see live data]"; keep that wording;
+  - file paths, line counts, commit hashes and branch names, unless they are the only name for what was built;
+  - greetings, scheduling chatter, tool errors and other trivia.
+
+  Prefer these relation names where one fits: WORKS_AT, DECIDES_FOR, CONTACT_FOR, WANTS, CONSTRAINED_BY,
+  TESTED, LEARNED, DECIDED, REJECTED, PREFERS, BUILT, BUILT_FOR, WORKS_ON, WAITING_ON, NEXT_STEP,
+  HAS_STATUS, OWNS, MANAGES_ACCOUNT, ROSE, FELL, MET_TARGET, MISSED_TARGET.
+
+server_instructions: |
+  The team's shared memory about clients, people, decisions, experiments and the work done for them.
+  Check memory first with `recall`; memory never holds figures, so read those at their source. When you
+  learn something worth keeping (a decision and its reason, a client preference, a lesson), save it with
+  `remember`, but never the personal details of a client's customers. Cite the fact ids and sources you
+  used. Facts marked "check live" may be out of date: confirm them before relying on them.
+
+# Scorecard measures: config, not code. Each is one aggregate (count or sum) by day for one client,
+# read through a read-only reader. Fictional clients and tables.
+measures:
+  - group: northwind-clinic
+    name: enquiries
+    label: enquiries
+    kind: count
+    better: up
+    reader: warehouse
+    table: marts.daily_enquiries
+    value: sum(enquiries)
+    feed: true
+    min_weekly: 20
+  - group: northwind-clinic
+    name: ad_spend
+    label: ad spend
+    kind: money
+    better: neutral
+    reader: warehouse
+    table: marts.daily_spend
+    value: sum(spend)
+    feed: true
+    min_weekly: 500
+  - group: northwind-clinic
+    name: cost_per_enquiry
+    label: cost per enquiry
+    kind: ratio
+    better: down
+    ratio_of: [ad_spend, enquiries]
+    min_weekly: 10
+  - group: harbor-books
+    name: paid_orders
+    label: paid orders
+    kind: count
+    better: up
+    reader: warehouse
+    table: public.orders
+    value: count(*)
+    where: "status = 'paid'"
+    day: paid_at
+    day_is_timestamp: true
+    min_weekly: 5

@@ -1,0 +1,9 @@
+# Copy to connectors.yaml. Nothing is on unless `enabled: true` here, or named in CONNECTORS.
+# Secrets never go in this file: put them in the environment. `context-engine doctor` checks it all.
+connectors:
+  dummy:
+    enabled: false
+    schedule: "*/30 * * * *"   # cron, UTC; default: the connector's own
+    daily_usd: 0.10             # this connector's model spend per UTC day
+    settings:
+      DUMMY_ITEMS: 3

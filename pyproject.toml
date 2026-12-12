@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "context-engine"
+version = "0.1.0"
+description = "A memory layer for AI tools: a temporal knowledge graph (Graphiti on Neo4j), Postgres records, a remote MCP server and optional connectors."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "graphiti-core[anthropic]>=0.30.2,<0.31",
+    "anthropic>=0.111",
+    "neo4j>=5.26",
+    "mcp>=1.27,<2",
+    "uvicorn>=0.30",
+    "starlette>=0.40",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.8",
+    "PyYAML>=6.0",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+# S3-compatible object storage: AWS S3, MinIO, Cloudflare R2, Supabase Storage (S3 endpoint).
+s3 = ["boto3>=1.34"]
+dev = ["pytest>=8", "ruff>=0.6", "boto3>=1.34"]
+
+[project.scripts]
+context-engine = "context_engine.cli:main"
+
+# Connectors from other packages register here; they are imported only when enabled.
+#   [project.entry-points."context_engine.connectors"]
+#   my_source = "my_package.my_module:MyConnector"
+
+[tool.setuptools.packages.find]
+include = ["context_engine*"]
+
+[tool.setuptools.package-data]
+context_engine = ["core/migrations/*.sql", "profiles/*.yaml", "profiles/examples/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]

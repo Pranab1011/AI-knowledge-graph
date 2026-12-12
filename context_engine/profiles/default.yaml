@@ -1,0 +1,47 @@
+# The neutral profile: people, organizations, projects, decisions and topics.
+# Copy this file to start your own, and point CONTEXT_PROFILE at the copy.
+name: default
+description: A general memory of people, organizations, projects and the decisions made about them.
+group_label: group
+mask_amounts: false
+
+entities:
+  Person: A named person.
+  Organization: A company, institution, team or community.
+  Project: A named piece of work, product or initiative.
+  Decision: A choice someone made about how to do something; the reason given is a fact about it.
+  Topic: A subject people discuss, ask about or work on.
+
+relations:
+  WORKS_AT:
+    description: The person is employed by, or is part of, the organization.
+    between: [[Person, Organization]]
+  WORKS_ON:
+    description: The person is working on the project now.
+    between: [[Person, Project], [Organization, Project]]
+  DECIDED:
+    description: The person made, or agreed, the decision.
+    between: [[Person, Decision]]
+  ABOUT:
+    description: The project or decision concerns this topic.
+    between: [[Project, Topic], [Decision, Topic], [Decision, Project]]
+
+ageing:
+  durable: [LEARN, PREFER, CONSTRAIN, DECID, REJECT, TESTED, VERDICT, FAILED, AVOID, WANTS]
+  volatile: [STATUS, NEXT, WAITING, OWNS, OWNER, ASSIGN, BLOCK, WORKS_ON, WORKING_ON, STAGE, DUE, PLANS, PROMISED]
+
+extraction_instructions: |
+  This memory records what happened, why, and who was involved, so that a person or an AI tool can
+  pick up the work later. Never relate an entity to itself.
+
+  Extract:
+  - people, their role, and the organization they belong to;
+  - decisions, always with the reason given, and options that were considered and rejected;
+  - lessons learned, preferences and constraints;
+  - what is being built or worked on, and by whom;
+  - who is waiting on whom, the current status of a piece of work, and agreed next steps.
+
+  Do not extract greetings, scheduling chatter, tool errors and other trivia.
+
+  Prefer these relation names where one fits: WORKS_AT, WORKS_ON, DECIDED, ABOUT, WANTS, CONSTRAINED_BY,
+  LEARNED, REJECTED, PREFERS, BUILT, WAITING_ON, NEXT_STEP, HAS_STATUS, OWNS.
